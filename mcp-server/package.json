@@ -1,0 +1,17 @@
+{
+  "name": "dokai-mcp-server",
+  "version": "0.2.0",
+  "description": "Zero-dependency Stdio MCP server bridging Antigravity, Gemini CLI, Claude, and Cursor with DokAI's live workspace, Living Mind Map, and AI task queue.",
+  "type": "module",
+  "private": true,
+  "bin": {
+    "dokai-mcp": "./index.mjs"
+  },
+  "scripts": {
+    "start": "node ./index.mjs"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "license": "MIT"
+}

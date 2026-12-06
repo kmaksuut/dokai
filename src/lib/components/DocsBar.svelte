@@ -2,6 +2,7 @@
   import type { Documentation } from '../types';
   import { t } from '../i18n/index.svelte';
   import { showToast } from '../stores/toastStore.svelte';
+  import { formatRelativeTime } from '../mindmap/mindmapEngine';
 
   interface Props {
     allDocs: Documentation[];
@@ -12,6 +13,7 @@
     onCreateNewDoc: () => void;
     onCloneDoc: (docId: string) => void;
     onDeleteDoc: (docId: string) => void;
+    onTogglePinDoc?: (docId: string) => void;
     onToggleOpen: () => void;
     onTogglePosition: () => void;
   }
@@ -25,12 +27,14 @@
     onCreateNewDoc,
     onCloneDoc,
     onDeleteDoc,
+    onTogglePinDoc,
     onToggleOpen,
     onTogglePosition
   }: Props = $props();
 
   let searchQuery = $state('');
   let selectedCategory = $state<string>('all');
+  let sortMode = $state<'updated' | 'title' | 'sections'>('updated');
   let confirmDeleteDocId = $state<string | null>(null);
 
   let categoryPillsEl = $state<HTMLDivElement | null>(null);
@@ -71,6 +75,11 @@
       const combinedText = `${docTitle} ${docCat} ${docDesc} ${docTags} ${docSectionsTitles} ${docSectionsContent}`;
 
       return tokens.every((token) => combinedText.includes(token));
+    }).sort((a, b) => {
+      if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+      if (sortMode === 'title') return a.title.localeCompare(b.title);
+      if (sortMode === 'sections') return (b.sections?.length || 0) - (a.sections?.length || 0);
+      return Date.parse(b.updatedAt || '') - Date.parse(a.updatedAt || '');
     });
   });
 
@@ -144,7 +153,7 @@
       </div>
     </div>
 
-    <!-- Search Input -->
+    <!-- Search Input & Sort Toggle -->
     <div class="docs-search-wrap">
       <div class="docs-search-box">
         <svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="2" fill="none">
@@ -160,6 +169,17 @@
         {#if searchQuery}
           <button type="button" class="clear-btn" onclick={() => (searchQuery = '')}>✕</button>
         {/if}
+      </div>
+      <div class="sort-strip">
+        <button type="button" class="sort-btn" class:active={sortMode === 'updated'} onclick={() => (sortMode = 'updated')}>
+          {t('docsBar.sortUpdated', 'Recent')}
+        </button>
+        <button type="button" class="sort-btn" class:active={sortMode === 'title'} onclick={() => (sortMode = 'title')}>
+          {t('docsBar.sortTitle', 'A-Z')}
+        </button>
+        <button type="button" class="sort-btn" class:active={sortMode === 'sections'} onclick={() => (sortMode = 'sections')}>
+          {t('docsBar.sortSections', 'Size')}
+        </button>
       </div>
     </div>
 
@@ -198,8 +218,20 @@
             tabindex="0"
           >
             <div class="doc-card-top">
-              <span class="doc-card-title" title={doc.title}>{doc.title}</span>
+              <span class="doc-card-title" title={doc.title}>
+                {#if doc.pinned}📌 {/if}{doc.title}
+              </span>
               <div class="doc-card-actions">
+                {#if onTogglePinDoc}
+                  <button
+                    type="button"
+                    class="doc-mini-btn"
+                    onclick={(e) => { e.stopPropagation(); onTogglePinDoc(doc.id); }}
+                    title={doc.pinned ? t('docsBar.unpinDoc', 'Unpin Document') : t('docsBar.pinDoc', 'Pin Document')}
+                  >
+                    {doc.pinned ? '★' : '☆'}
+                  </button>
+                {/if}
                 <button
                   type="button"
                   class="doc-mini-btn"
@@ -227,7 +259,7 @@
             <div class="doc-card-meta">
               <span class="doc-cat-badge">{doc.category || 'General'}</span>
               <span class="doc-sec-count">{doc.sections.length} sec</span>
-              <span class="doc-ver">v{doc.version || '1.0'}</span>
+              <span class="doc-ver">{formatRelativeTime(doc.updatedAt)}</span>
             </div>
 
             {#if confirmDeleteDocId === doc.id}
@@ -498,8 +530,32 @@
   }
 
   .doc-card-item.active .doc-card-title {
-    color: #a5b4fc;
+    color: var(--accent-color);
     font-weight: 700;
+  }
+
+  .sort-strip {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 4px;
+    margin-top: 6px;
+  }
+
+  .sort-btn {
+    padding: 2px 5px;
+    border-radius: 4px;
+    border: 1px solid var(--border-color);
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 10px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .sort-btn.active {
+    background: var(--accent-subtle);
+    border-color: var(--accent-color);
+    color: var(--accent-color);
   }
 
   .doc-card-actions {

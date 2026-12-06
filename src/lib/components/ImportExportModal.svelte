@@ -3,6 +3,8 @@
   import type { Documentation } from '../types';
   import { saveFileWithDialog } from '../fileExporter';
   import { t } from '../i18n/index.svelte';
+  import { escapeHtml, sanitizeRenderedHtml } from '../security/sanitize';
+  import { exportDocumentAiBundleMarkdown } from '../mindmap/mindmapEngine';
 
   interface Props {
     isOpen: boolean;
@@ -93,13 +95,17 @@
     if (!currentDoc) return;
     const safeName = currentDoc.title.toLowerCase().replace(/[^\w\s-]/g, '').replace(/\s+/g, '_') || 'document';
 
+    const safeTitle = escapeHtml(currentDoc.title);
+    const safeVer = escapeHtml(currentDoc.version || '1.0.0');
+    const safeCat = escapeHtml(currentDoc.category || 'Documentation');
+
     const tocHtml = currentDoc.sections
-      .map((s, idx) => `<a href="#sec-${idx}" class="toc-link">${idx + 1}. ${s.title}</a>`)
+      .map((s, idx) => `<a href="#sec-${idx}" class="toc-link">${idx + 1}. ${escapeHtml(s.title)}</a>`)
       .join('\n');
 
     const sectionsHtml = currentDoc.sections
       .map((s, idx) => {
-        const rendered = marked.parse(s.content || '') as string;
+        const rendered = sanitizeRenderedHtml(marked.parse(s.content || '') as string);
         return `<section id="sec-${idx}" class="doc-section">${rendered}</section>`;
       })
       .join('\n<hr class="sec-divider" />\n');
@@ -109,7 +115,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>${currentDoc.title} — DokAI Documentation</title>
+  <title>${safeTitle} — DokAI Documentation</title>
   <style>
     :root {
       --bg: #000000;
@@ -221,8 +227,8 @@
 </head>
 <body>
   <aside>
-    <div class="doc-brand">${currentDoc.title}</div>
-    <div class="doc-meta">v${currentDoc.version || '1.0.0'} • ${currentDoc.category || 'Documentation'}</div>
+    <div class="doc-brand">${safeTitle}</div>
+    <div class="doc-meta">v${safeVer} • ${safeCat}</div>
     <nav>${tocHtml}</nav>
   </aside>
   <main>
@@ -241,6 +247,23 @@
 
     if (saved) {
       exportSuccessMsg = 'Standalone HTML documentation exported!';
+      setTimeout(() => (exportSuccessMsg = null), 2500);
+    }
+  }
+
+  async function exportCurrentDocAiBundle() {
+    if (!currentDoc) return;
+    const safeName = currentDoc.title.toLowerCase().replace(/[^\w\s-]/g, '').replace(/\s+/g, '_') || 'document';
+    const md = exportDocumentAiBundleMarkdown(currentDoc);
+    const saved = await saveFileWithDialog(
+      `dokai_${safeName}_ai_context.md`,
+      md,
+      'text/markdown',
+      'md',
+      'AI Context Bundle (*.md)'
+    );
+    if (saved) {
+      exportSuccessMsg = 'AI / Antigravity context bundle exported!';
       setTimeout(() => (exportSuccessMsg = null), 2500);
     }
   }
@@ -266,8 +289,8 @@
     importError = null;
     importSuccessMsg = null;
 
-    if (!file.name.endsWith('.json')) {
-      importError = 'Please select a valid .json file.';
+    if (!file.name.endsWith('.json') && !file.name.endsWith('.md') && !file.name.endsWith('.markdown')) {
+      importError = 'Please select a valid .json or .md file.';
       return;
     }
 
@@ -275,6 +298,44 @@
     reader.onload = (event) => {
       try {
         const rawContent = event.target?.result as string;
+        if (file.name.endsWith('.md') || file.name.endsWith('.markdown')) {
+          const docTitle = file.name.replace(/\.(md|markdown)$/i, '').replace(/[-_]+/g, ' ').trim() || 'Imported Markdown';
+          const now = new Date().toISOString();
+          const importedDoc: Documentation = {
+            id: 'imported-md-' + Date.now(),
+            title: docTitle,
+            description: `Imported from ${file.name}`,
+            version: '1.0.0',
+            category: 'Imported',
+            tags: ['imported', 'markdown'],
+            createdAt: now,
+            updatedAt: now,
+            sections: [
+              {
+                id: 'sec-md-1',
+                title: docTitle,
+                slug: 'overview',
+                order: 1,
+                content: rawContent,
+                createdAt: now,
+                updatedAt: now
+              }
+            ],
+            changeHistory: [
+              {
+                id: `chg-${Date.now()}`,
+                timestamp: now,
+                type: 'created',
+                actor: 'user',
+                summary: `Imported Markdown file "${file.name}"`
+              }
+            ]
+          };
+          importSuccessMsg = `Markdown "${docTitle}" imported successfully!`;
+          onImportSuccess([importedDoc]);
+          setTimeout(() => onClose(), 1000);
+          return;
+        }
         const parsed = JSON.parse(rawContent);
 
         let docsToImport: Documentation[] = [];
@@ -394,13 +455,25 @@
 
             <div class="export-card">
               <div class="export-card-info">
-                <span class="export-card-title">{t('importExport.standaloneHtml', 'Standalone Web Documentation (.html)')}</span>
+                <span class="export-card-title">{t('importExport.standaloneHtml', 'Sanitized Web Documentation (.html)')}</span>
                 <span class="export-card-desc">
-                  {t('importExport.standaloneHtmlDesc', 'Exports a self-contained dark-mode HTML documentation page with a sidebar Table of Contents.')}
+                  {t('importExport.standaloneHtmlDesc', 'Exports a self-contained, XSS-sanitized HTML documentation page with Table of Contents.')}
                 </span>
               </div>
               <button class="action-btn-export secondary" onclick={exportCurrentDocHtml}>
                 <span>{t('importExport.saveHtmlAs', 'Save HTML As...')}</span>
+              </button>
+            </div>
+
+            <div class="export-card">
+              <div class="export-card-info">
+                <span class="export-card-title">🤖 {t('importExport.aiBundle', 'AI / Antigravity Context Bundle (.md)')}</span>
+                <span class="export-card-desc">
+                  {t('importExport.aiBundleDesc', 'Exports an LLM-optimized bundle containing Mind Map outline, recent changes, and full Markdown.')}
+                </span>
+              </div>
+              <button class="action-btn-export secondary" onclick={exportCurrentDocAiBundle}>
+                <span>{t('importExport.saveAiBundleAs', 'Save AI Bundle...')}</span>
               </button>
             </div>
           {/if}
@@ -446,8 +519,8 @@
             <p class="drop-subtitle">{t('importExport.dropSubtitle', 'or browse your computer to select a backup file')}</p>
 
             <label class="file-picker-btn">
-              <span>{t('importExport.browseFiles', 'Browse Files (.json)')}</span>
-              <input type="file" accept=".json" onchange={handleFileSelect} class="hidden-input" />
+              <span>{t('importExport.browseFiles', 'Browse Files (.json / .md)')}</span>
+              <input type="file" accept=".json,.md,.markdown" onchange={handleFileSelect} class="hidden-input" />
             </label>
           </div>
 

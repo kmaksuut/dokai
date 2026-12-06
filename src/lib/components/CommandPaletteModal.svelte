@@ -11,6 +11,8 @@
     onOpenAiGenerator: () => void;
     onOpenAiSectionEnhance: () => void;
     onOpenDocAnalysis: () => void;
+    onOpenAntigravityHub?: () => void;
+    onOpenMindMap?: () => void;
     onOpenImportExport: () => void;
     onOpenSettings: () => void;
     onToggleSidebar: () => void;
@@ -25,6 +27,8 @@
     onOpenAiGenerator,
     onOpenAiSectionEnhance,
     onOpenDocAnalysis,
+    onOpenAntigravityHub,
+    onOpenMindMap,
     onOpenImportExport,
     onOpenSettings,
     onToggleSidebar
@@ -90,6 +94,36 @@
           onOpenDocAnalysis();
         }
       },
+      ...(onOpenAntigravityHub
+        ? [
+            {
+              id: 'act-antigravity',
+              kind: 'action' as const,
+              title: `🛸 ${t('palette.actAntigravity', 'Open Antigravity MCP Live Hub')}`,
+              subtitle: t('palette.actAntigravityDesc', 'Configure MCP bridge, view pending tasks, and monitor Antigravity activity'),
+              badge: t('palette.badgeAi', 'AI Command'),
+              run: () => {
+                onClose();
+                onOpenAntigravityHub();
+              }
+            }
+          ]
+        : []),
+      ...(onOpenMindMap
+        ? [
+            {
+              id: 'act-mindmap',
+              kind: 'action' as const,
+              title: `🧠 ${t('palette.actMindMap', 'Toggle Living Document Mind Map')}`,
+              subtitle: t('palette.actMindMapDesc', 'Visualize sections, code blocks, growth metrics, and timestamped edits'),
+              badge: t('palette.badgeView', 'View'),
+              run: () => {
+                onClose();
+                onOpenMindMap();
+              }
+            }
+          ]
+        : []),
       {
         id: 'act-new-doc',
         kind: 'action',

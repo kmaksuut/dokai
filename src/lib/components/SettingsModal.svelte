@@ -22,25 +22,48 @@
     getProviderLabel,
     type ProviderLiveModel
   } from '../ai/llmClient';
+  import {
+    antigravityState,
+    configureAntigravityConnection
+  } from '../antigravity/antigravityBridge.svelte';
+  import {
+    detectLocalToolchains,
+    triggerToolchainInstall,
+    type ToolchainStatus
+  } from '../codeRunner';
+  import {
+    updateState,
+    checkForUpdates,
+    downloadAndInstallUpdate,
+    CURRENT_APP_VERSION
+  } from '../updater.svelte';
 
   interface Props {
     isOpen: boolean;
     settings: AppSettings;
     onClose: () => void;
     onUpdateSettings: (newSettings: AppSettings) => void;
+    onOpenAntigravityHub?: () => void;
   }
 
-  let { isOpen, settings, onClose, onUpdateSettings }: Props = $props();
+  let { isOpen, settings, onClose, onUpdateSettings, onOpenAntigravityHub }: Props = $props();
 
   let selectedProvider = $state<AiProvider>('gemini');
   let geminiKey = $state('');
   let claudeKey = $state('');
   let openaiKey = $state('');
   let openrouterKey = $state('');
-  let openrouterModel = $state('anthropic/claude-3.5-sonnet');
+  let openrouterModel = $state('anthropic/claude-sonnet-4.5');
   let geminiModel = $state('gemini-2.5-flash');
-  let claudeModel = $state('claude-3-5-sonnet-latest');
+  let claudeModel = $state('claude-sonnet-4-20250514');
   let openaiModel = $state('gpt-4o');
+  let antigravityModel = $state('pro');
+  let antigravityLsAddress = $state('');
+  let antigravityCsrfToken = $state('');
+  let autoCheckUpdates = $state(true);
+  let codeTimeoutSecs = $state(15);
+  let toolchains = $state<ToolchainStatus[]>([]);
+  let isScanningToolchains = $state(false);
 
   // Unified dynamic models state for all 4 providers (Gemini, Claude, OpenAI, OpenRouter)
   let liveModels = $state<ProviderLiveModel[]>([]);
@@ -50,6 +73,7 @@
   let isCustomModel = $state(false);
 
   let activeModel = $derived.by(() => {
+    if (selectedProvider === 'antigravity') return antigravityModel;
     if (selectedProvider === 'gemini') return geminiModel;
     if (selectedProvider === 'claude') return claudeModel;
     if (selectedProvider === 'openai') return openaiModel;
@@ -57,7 +81,8 @@
   });
 
   function setActiveModel(modelId: string) {
-    if (selectedProvider === 'gemini') geminiModel = modelId;
+    if (selectedProvider === 'antigravity') antigravityModel = modelId;
+    else if (selectedProvider === 'gemini') geminiModel = modelId;
     else if (selectedProvider === 'claude') claudeModel = modelId;
     else if (selectedProvider === 'openai') openaiModel = modelId;
     else openrouterModel = modelId;
@@ -72,6 +97,10 @@
   );
 
   async function loadModelsForProvider(provider: AiProvider, apiKey?: string) {
+    if (provider === 'antigravity') {
+      liveModels = await fetchProviderLiveModels('antigravity', '');
+      return;
+    }
     const key = apiKey || (
       provider === 'gemini' ? geminiKey :
       provider === 'claude' ? claudeKey :
@@ -171,10 +200,15 @@
       claudeKey = settings.claudeApiKey || '';
       openaiKey = settings.openaiApiKey || '';
       openrouterKey = settings.openrouterApiKey || '';
-      openrouterModel = settings.openrouterModel || 'anthropic/claude-3.5-sonnet';
+      openrouterModel = settings.openrouterModel || 'anthropic/claude-sonnet-4.5';
       geminiModel = settings.geminiModel || 'gemini-2.5-flash';
-      claudeModel = settings.claudeModel || 'claude-3-5-sonnet-latest';
+      claudeModel = settings.claudeModel || 'claude-sonnet-4-20250514';
       openaiModel = settings.openaiModel || 'gpt-4o';
+      antigravityModel = settings.antigravityModel || 'pro';
+      antigravityLsAddress = settings.antigravityLsAddress || '';
+      antigravityCsrfToken = settings.antigravityCsrfToken || '';
+      autoCheckUpdates = settings.autoCheckUpdates ?? true;
+      codeTimeoutSecs = settings.codeTimeoutSecs ?? 15;
       isCustomModel = false;
       currentThemeMode = settings.themeMode || 'dark';
       currentPalette = settings.customPalette;
@@ -231,14 +265,16 @@
         testMessage = `OpenRouter Key verified! Label: ${data?.data?.label || 'Active'}${limitStr}`;
         loadModelsForProvider('openrouter', key);
       } else if (selectedProvider === 'gemini') {
-        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${key}`);
+        const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models', {
+          headers: { 'x-goog-api-key': key }
+        });
         if (!res.ok) {
           const errData = await res.json().catch(() => ({}));
           const detail = errData?.error?.message || `HTTP ${res.status}`;
           throw new Error(detail);
         }
         testStatus = 'success';
-        testMessage = 'Connection Successful! Google Gemini API key authenticated.';
+        testMessage = 'Connection Successful! Google Gemini API key authenticated via x-goog-api-key header.';
         loadModelsForProvider('gemini', key);
       } else if (selectedProvider === 'openai') {
         const res = await fetch('https://api.openai.com/v1/models', {
@@ -253,12 +289,29 @@
         testMessage = 'Connection Successful! OpenAI API key verified.';
         loadModelsForProvider('openai', key);
       } else if (selectedProvider === 'claude') {
-        if (key.startsWith('sk-ant-') && key.length > 25) {
+        try {
+          const res = await fetch('https://api.anthropic.com/v1/models', {
+            headers: {
+              'x-api-key': key,
+              'anthropic-version': '2023-06-01',
+              'anthropic-dangerous-direct-browser-access': 'true'
+            }
+          });
+          if (!res.ok) {
+            const errData = await res.json().catch(() => ({}));
+            throw new Error(errData?.error?.message || `HTTP ${res.status}`);
+          }
           testStatus = 'success';
-          testMessage = 'Anthropic Claude key structure verified.';
+          testMessage = 'Connection Successful! Anthropic Claude API key verified live.';
           loadModelsForProvider('claude', key);
-        } else {
-          throw new Error('Invalid Claude API key format. Expected "sk-ant-..." key.');
+        } catch (claudeErr: any) {
+          if (key.startsWith('sk-ant-') && key.length > 25 && claudeErr instanceof TypeError) {
+            testStatus = 'success';
+            testMessage = 'Anthropic Claude key format verified (live CORS check skipped).';
+            loadModelsForProvider('claude', key);
+          } else {
+            throw claudeErr;
+          }
         }
       }
     } catch (err: any) {
@@ -269,7 +322,21 @@
     }
   }
 
+  async function handleScanToolchains() {
+    isScanningToolchains = true;
+    try {
+      toolchains = await detectLocalToolchains();
+    } finally {
+      isScanningToolchains = false;
+    }
+  }
+
   function handleSave() {
+    configureAntigravityConnection({
+      lsAddress: antigravityLsAddress,
+      csrfToken: antigravityCsrfToken,
+      model: antigravityModel
+    });
     const updated: AppSettings = {
       ...settings,
       aiProvider: selectedProvider,
@@ -281,19 +348,25 @@
       claudeModel: claudeModel.trim(),
       openaiModel: openaiModel.trim(),
       openrouterModel: openrouterModel.trim(),
-      apiKey: geminiKey.trim() || settings.apiKey,
+      antigravityModel: antigravityModel.trim() || 'pro',
+      antigravityLsAddress: antigravityLsAddress.trim(),
+      antigravityCsrfToken: antigravityCsrfToken.trim(),
+      apiKey: geminiKey.trim(),
       themeMode: currentThemeMode,
       customPalette: currentPalette,
       appFontFamily: selectedFontFamily,
       customFontName,
-      customFontData
+      customFontData,
+      uiLanguage: activeLocale,
+      autoCheckUpdates,
+      codeTimeoutSecs: Math.max(5, Math.min(60, Number(codeTimeoutSecs) || 15))
     };
     onUpdateSettings(updated);
     saveFeedback = true;
     setTimeout(() => {
       saveFeedback = false;
       onClose();
-    }, 400);
+    }, 350);
   }
 
   function handleSelectPresetFont(family: string) {
@@ -401,7 +474,20 @@
         </p>
 
         <!-- Provider Switcher -->
-        <div class="provider-tabs">
+        <div class="provider-tabs five-col">
+          <button
+            type="button"
+            class="prov-tab agy-tab"
+            class:active={selectedProvider === 'antigravity'}
+            onclick={() => {
+              selectedProvider = 'antigravity';
+              testStatus = 'idle';
+              loadModelsForProvider('antigravity');
+            }}
+          >
+            <span class="prov-icon">🛸</span>
+            <span class="prov-name">Antigravity</span>
+          </button>
           <button
             type="button"
             class="prov-tab"
@@ -456,8 +542,68 @@
           </button>
         </div>
 
-        <!-- API Key Input Field based on Provider -->
+        <!-- Antigravity Direct MCP Config OR Cloud API Key Input -->
+        {#if selectedProvider === 'antigravity'}
+          <div class="agy-settings-box">
+            <div class="agy-settings-top">
+              <div>
+                <strong>🛸 Antigravity Direct MCP Bridge</strong>
+                <p class="agy-settings-sub">
+                  Run AI Creator, Section/Document Enhancer, and Document Auditor directly with Antigravity — zero external API keys required.
+                  {#if antigravityState.bridgeInfo?.running}
+                    Live on <code>127.0.0.1:{antigravityState.bridgeInfo.port}</code>.
+                  {/if}
+                </p>
+              </div>
+              {#if onOpenAntigravityHub}
+                <button
+                  type="button"
+                  class="test-btn"
+                  onclick={() => {
+                    onClose();
+                    onOpenAntigravityHub();
+                  }}
+                >
+                  Open MCP Hub →
+                </button>
+              {/if}
+            </div>
+            <div class="agy-optional-grid">
+              <div class="agy-field">
+                <label for="agy-model-sel">Default Antigravity Model Tier</label>
+                <select id="agy-model-sel" bind:value={antigravityModel} class="settings-input">
+                  <option value="pro">pro (Best Quality)</option>
+                  <option value="flash">flash (Balanced / Fast)</option>
+                  <option value="flash_lite">flash_lite (Ultra Fast)</option>
+                </select>
+              </div>
+              <div class="agy-field">
+                <label for="agy-ls-addr">Optional ConversationService Address (loopback)</label>
+                <input
+                  id="agy-ls-addr"
+                  type="text"
+                  bind:value={antigravityLsAddress}
+                  placeholder="127.0.0.1:PORT (auto-detected if env set)"
+                  class="settings-input"
+                />
+              </div>
+            </div>
+            <div class="agy-field">
+              <label for="agy-csrf">Optional Antigravity CSRF Token (stored in OS DPAPI Vault)</label>
+              <input
+                id="agy-csrf"
+                type={showApiKey ? 'text' : 'password'}
+                bind:value={antigravityCsrfToken}
+                placeholder="Optional ANTIGRAVITY_CSRF_TOKEN for zero-click conversation dispatch"
+                class="settings-input"
+              />
+            </div>
+          </div>
+        {:else}
         <div class="api-key-container">
+          <div class="vault-security-pill">
+            🔐 API keys are encrypted at rest via Windows DPAPI Vault (never exposed in exports) &amp; sent over official HTTPS headers.
+          </div>
           <div class="input-wrap">
             {#if selectedProvider === 'gemini'}
               <input
@@ -665,6 +811,94 @@
             </div>
           {/if}
         </div>
+        {/if}
+      </div>
+
+      <div class="settings-divider"></div>
+
+      <!-- Section: GitHub Auto-Updater & Code Runtimes -->
+      <div class="settings-group">
+        <h3 class="group-title">🚀 {t('settings.updatesTitle', 'GitHub Auto-Updater & Version')}</h3>
+        <div class="updater-row">
+          <div class="upd-info">
+            <span class="upd-ver">DokAI <strong>v{CURRENT_APP_VERSION}</strong></span>
+            <label class="upd-check-label">
+              <input type="checkbox" bind:checked={autoCheckUpdates} />
+              <span>Automatically check GitHub Releases on startup</span>
+            </label>
+          </div>
+          <div class="upd-btns">
+            <button
+              type="button"
+              class="action-mini-btn"
+              disabled={updateState.status === 'checking'}
+              onclick={() => checkForUpdates(false)}
+            >
+              {updateState.status === 'checking' ? 'Checking...' : `🔄 ${t('settings.checkUpdates', 'Check for Updates')}`}
+            </button>
+            {#if updateState.status === 'available'}
+              <button type="button" class="test-btn" onclick={downloadAndInstallUpdate}>
+                ⬇ Install v{updateState.latestVersion}
+              </button>
+            {/if}
+          </div>
+        </div>
+      </div>
+
+      <div class="settings-divider"></div>
+
+      <!-- Section: Local Code Runtimes & Sandbox Timeout -->
+      <div class="settings-group">
+        <div class="runtime-head-row">
+          <div>
+            <h3 class="group-title">⚡ {t('settings.toolchainsTitle', 'Local Code Runtimes & Sandbox')}</h3>
+            <p class="group-desc">Execution timeout protects against infinite loops; JS/TS runs inside an isolated Web Worker when native Bun/Node is absent.</p>
+          </div>
+          <button
+            type="button"
+            class="action-mini-btn"
+            disabled={isScanningToolchains}
+            onclick={handleScanToolchains}
+          >
+            {isScanningToolchains ? 'Scanning...' : `🔍 ${t('settings.scanToolchains', 'Detect Installed Runtimes')}`}
+          </button>
+        </div>
+
+        <div class="timeout-row">
+          <label for="code-timeout-select">Code Execution Timeout:</label>
+          <select id="code-timeout-select" bind:value={codeTimeoutSecs} class="timeout-select">
+            <option value={5}>5 seconds</option>
+            <option value={15}>15 seconds (Recommended)</option>
+            <option value={30}>30 seconds</option>
+            <option value={60}>60 seconds</option>
+          </select>
+        </div>
+
+        {#if toolchains.length > 0}
+          <div class="toolchains-grid">
+            {#each toolchains as tc (tc.id)}
+              <div class="tc-card" class:installed={tc.installed}>
+                <div class="tc-top">
+                  <span class="tc-dot"></span>
+                  <strong>{tc.name}</strong>
+                </div>
+                {#if tc.installed}
+                  <span class="tc-ver" title={tc.version || ''}>{tc.version || 'Installed'}</span>
+                {:else if tc.winget_id}
+                  <button
+                    type="button"
+                    class="tc-install-btn"
+                    onclick={() => triggerToolchainInstall(tc.winget_id!)}
+                  >
+                    ⚡ Install ({tc.winget_id})
+                  </button>
+                {:else}
+                  <span class="tc-ver">Not detected</span>
+                {/if}
+              </div>
+            {/each}
+          </div>
+        {/if}
       </div>
 
       <div class="settings-divider"></div>
@@ -836,7 +1070,7 @@
                   type="text"
                   class="font-search-input"
                   placeholder={t('settings.filterLocalFonts', 'Filter local fonts...')}
-                  bind:value={manualFontInput}
+                  bind:value={localFontSearchQuery}
                 />
                 <div class="local-fonts-list">
                   {#each filteredLocalFonts as font}
@@ -1000,6 +1234,169 @@
     grid-template-columns: repeat(4, 1fr);
     gap: 6px;
     margin-bottom: 4px;
+  }
+
+  .provider-tabs.five-col {
+    grid-template-columns: repeat(5, 1fr);
+  }
+
+  .vault-security-pill {
+    font-size: 11px;
+    color: #10b981;
+    background: rgba(16, 185, 129, 0.1);
+    border: 1px solid rgba(16, 185, 129, 0.28);
+    border-radius: 6px;
+    padding: 6px 10px;
+  }
+
+  .agy-settings-box {
+    background: rgba(168, 85, 247, 0.08);
+    border: 1px solid rgba(168, 85, 247, 0.3);
+    border-radius: 8px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .agy-settings-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .agy-settings-sub {
+    margin: 4px 0 0 0;
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    line-height: 1.4;
+  }
+
+  .agy-optional-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+
+  .agy-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .agy-field label {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-secondary);
+  }
+
+  .updater-row,
+  .runtime-head-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .upd-info {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+  }
+
+  .upd-check-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    cursor: pointer;
+  }
+
+  .upd-btns {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+  }
+
+  .timeout-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .timeout-select {
+    background: var(--input-bg);
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    padding: 5px 10px;
+    color: var(--text-primary);
+    font-size: 12px;
+  }
+
+  .toolchains-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+    gap: 8px;
+    margin-top: 6px;
+  }
+
+  .tc-card {
+    padding: 8px 10px;
+    border-radius: 7px;
+    background: var(--input-bg);
+    border: 1px solid var(--border-color);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 11.5px;
+  }
+
+  .tc-card.installed {
+    border-color: rgba(16, 185, 129, 0.35);
+  }
+
+  .tc-top {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text-primary);
+  }
+
+  .tc-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #64748b;
+  }
+
+  .tc-card.installed .tc-dot {
+    background: #10b981;
+  }
+
+  .tc-ver {
+    font-size: 10px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .tc-install-btn {
+    padding: 3px 6px;
+    border-radius: 4px;
+    border: 1px solid rgba(16, 185, 129, 0.4);
+    background: rgba(16, 185, 129, 0.12);
+    color: #10b981;
+    font-size: 10px;
+    font-weight: 600;
+    cursor: pointer;
+    text-align: left;
   }
 
   .prov-tab {

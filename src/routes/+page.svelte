@@ -1,7 +1,16 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { Documentation, TabItem, AppSettings, DocSection } from '$lib/types';
+  import type {
+    Documentation,
+    TabItem,
+    AppSettings,
+    DocSection,
+    ViewMode,
+    DocAnalysisReport,
+    MindMapCustomNode
+  } from '$lib/types';
   import {
+    DEFAULT_SETTINGS,
     loadDocs,
     saveDocs,
     loadTabs,
@@ -9,12 +18,24 @@
     loadActiveTabId,
     saveActiveTabId,
     loadSettings,
-    saveSettings
+    saveSettings,
+    saveSecretsToVault,
+    hydrateSecretsFromVault,
+    hydrateDocsFromDisk,
+    appendDocChange
   } from '$lib/storage';
   import { applyThemePalette } from '$lib/themeRandomizer';
   import { initI18n } from '$lib/i18n/index.svelte';
   import { showToast } from '$lib/stores/toastStore.svelte';
   import { applyAppFont, registerCustomFontData } from '$lib/fontManager';
+  import { computeSectionDiff, slugifyHeading } from '$lib/markdownUtils';
+  import {
+    initAntigravityBridge,
+    onMcpMutation,
+    syncWorkspaceToBridgeDebounced,
+    configureAntigravityConnection
+  } from '$lib/antigravity/antigravityBridge.svelte';
+  import { checkForUpdates, updateState } from '$lib/updater.svelte';
 
   import TitleBar from '$lib/components/TitleBar.svelte';
   import DocsBar from '$lib/components/DocsBar.svelte';
@@ -23,6 +44,8 @@
   import AiModal from '$lib/components/AiModal.svelte';
   import AiSectionEnhanceModal from '$lib/components/AiSectionEnhanceModal.svelte';
   import AiDocAnalysisModal from '$lib/components/AiDocAnalysisModal.svelte';
+  import AntigravityHubModal from '$lib/components/AntigravityHubModal.svelte';
+  import UpdateBanner from '$lib/components/UpdateBanner.svelte';
   import NewDocModal from '$lib/components/NewDocModal.svelte';
   import ImportExportModal from '$lib/components/ImportExportModal.svelte';
   import SettingsModal from '$lib/components/SettingsModal.svelte';
@@ -30,22 +53,12 @@
   import ToastContainer from '$lib/components/ToastContainer.svelte';
   import ContextMenu from '$lib/components/ContextMenu.svelte';
 
-  // App State
+  // Core App State
   let docs = $state<Documentation[]>([]);
   let tabs = $state<TabItem[]>([]);
   let activeTabId = $state<string>('');
-  let settings = $state<AppSettings>({
-    aiProvider: 'gemini',
-    geminiApiKey: '',
-    claudeApiKey: '',
-    openaiApiKey: '',
-    openrouterApiKey: '',
-    openrouterModel: 'anthropic/claude-3.5-sonnet',
-    apiKey: '',
-    themeMode: 'dark',
-    sidebarWidth: 280,
-    uiLanguage: 'en'
-  });
+  let settings = $state<AppSettings>({ ...DEFAULT_SETTINGS });
+  let viewMode = $state<ViewMode>('split');
 
   let isSidebarOpen = $state<boolean>(true);
   let isDocsBarOpen = $state<boolean>(true);
@@ -55,84 +68,79 @@
   let isAiModalOpen = $state<boolean>(false);
   let isSectionEnhanceModalOpen = $state<boolean>(false);
   let enhanceModalScope = $state<'section' | 'document'>('section');
+  let enhanceInitialDirective = $state<string>('');
   let isDocAnalysisModalOpen = $state<boolean>(false);
+  let pushedAuditReport = $state<DocAnalysisReport | null>(null);
+  let isAntigravityHubOpen = $state<boolean>(false);
+  let isUpdateModalOpen = $state<boolean>(false);
   let isNewDocModalOpen = $state<boolean>(false);
   let isImportExportModalOpen = $state<boolean>(false);
   let isSettingsModalOpen = $state<boolean>(false);
   let isCommandPaletteOpen = $state<boolean>(false);
   let editingDocForMeta = $state<Documentation | null>(null);
 
-  // Active Document
+  // Debounced edit snapshot tracker for clean Mind Map change history
+  let editSnapshotTimer: ReturnType<typeof setTimeout> | null = null;
+  let editBaselineMap = new Map<string, string>();
+
+  // Derived active workspace entities
   let currentDoc = $derived(
-    docs.find(d => d.id === activeTabId) || (docs.length > 0 ? docs[0] : null)
+    docs.find((d) => d.id === activeTabId) || (docs.length > 0 ? docs[0] : null)
   );
 
-  // Active Tab
-  let currentTab = $derived(
-    tabs.find(t => t.docId === activeTabId) || null
-  );
+  let currentTab = $derived(tabs.find((t) => t.docId === activeTabId) || null);
 
-  // Active Section ID
   let activeSectionId = $derived.by(() => {
     if (!currentDoc) return '';
-    if (currentTab?.activeSectionId && currentDoc.sections.some(s => s.id === currentTab.activeSectionId)) {
+    if (
+      currentTab?.activeSectionId &&
+      currentDoc.sections.some((s) => s.id === currentTab.activeSectionId)
+    ) {
       return currentTab.activeSectionId;
     }
     return currentDoc.sections[0]?.id || '';
   });
 
   let currentSection = $derived(
-    currentDoc?.sections.find(s => s.id === activeSectionId) || null
+    currentDoc?.sections.find((s) => s.id === activeSectionId) || null
   );
 
-  // Active AI API Key derived cleanly without undefined values
   let activeAiApiKey = $derived.by(() => {
-    if (settings.aiProvider === 'gemini') {
-      return (settings.geminiApiKey || settings.apiKey || '').trim();
-    }
-    if (settings.aiProvider === 'claude') {
-      return (settings.claudeApiKey || '').trim();
-    }
-    if (settings.aiProvider === 'openrouter') {
-      return (settings.openrouterApiKey || '').trim();
-    }
-    if (settings.aiProvider === 'openai') {
-      return (settings.openaiApiKey || '').trim();
-    }
+    if (settings.aiProvider === 'antigravity') return '';
+    if (settings.aiProvider === 'gemini') return (settings.geminiApiKey || settings.apiKey || '').trim();
+    if (settings.aiProvider === 'claude') return (settings.claudeApiKey || '').trim();
+    if (settings.aiProvider === 'openrouter') return (settings.openrouterApiKey || '').trim();
+    if (settings.aiProvider === 'openai') return (settings.openaiApiKey || '').trim();
     return (settings.apiKey || '').trim();
   });
 
-  // Active AI Model derived cleanly for each provider
   let activeAiModel = $derived.by(() => {
-    if (settings.aiProvider === 'gemini') {
-      return (settings.geminiModel || 'gemini-2.5-flash').trim();
-    }
-    if (settings.aiProvider === 'claude') {
-      return (settings.claudeModel || 'claude-3-5-sonnet-latest').trim();
-    }
-    if (settings.aiProvider === 'openai') {
-      return (settings.openaiModel || 'gpt-4o').trim();
-    }
-    if (settings.aiProvider === 'openrouter') {
-      return (settings.openrouterModel || 'anthropic/claude-3.5-sonnet').trim();
-    }
+    if (settings.aiProvider === 'antigravity') return (settings.antigravityModel || 'pro').trim();
+    if (settings.aiProvider === 'gemini') return (settings.geminiModel || 'gemini-2.5-flash').trim();
+    if (settings.aiProvider === 'claude') return (settings.claudeModel || 'claude-sonnet-4-20250514').trim();
+    if (settings.aiProvider === 'openai') return (settings.openaiModel || 'gpt-4o').trim();
+    if (settings.aiProvider === 'openrouter') return (settings.openrouterModel || 'anthropic/claude-sonnet-4.5').trim();
     return '';
   });
 
-  // Auto-Save Flush Utility
   function flushAutoSave() {
-    if (docs.length > 0) {
-      saveDocs(docs);
-    }
-    if (tabs.length > 0) {
-      saveTabs(tabs);
-    }
-    if (activeTabId) {
-      saveActiveTabId(activeTabId);
-    }
-    if (settings) {
-      saveSettings(settings);
-    }
+    if (docs.length > 0) saveDocs(docs);
+    if (tabs.length > 0) saveTabs(tabs);
+    if (activeTabId) saveActiveTabId(activeTabId);
+    if (settings) saveSettings(settings, true);
+  }
+
+  function closeTopmostModal(): boolean {
+    if (isCommandPaletteOpen) { isCommandPaletteOpen = false; return true; }
+    if (isAntigravityHubOpen) { isAntigravityHubOpen = false; return true; }
+    if (isUpdateModalOpen) { isUpdateModalOpen = false; return true; }
+    if (isSettingsModalOpen) { isSettingsModalOpen = false; return true; }
+    if (isImportExportModalOpen) { isImportExportModalOpen = false; return true; }
+    if (isNewDocModalOpen) { isNewDocModalOpen = false; editingDocForMeta = null; return true; }
+    if (isAiModalOpen) { isAiModalOpen = false; return true; }
+    if (isSectionEnhanceModalOpen) { isSectionEnhanceModalOpen = false; return true; }
+    if (isDocAnalysisModalOpen) { isDocAnalysisModalOpen = false; return true; }
+    return false;
   }
 
   onMount(() => {
@@ -146,13 +154,12 @@
     const initialActive = loadActiveTabId(initialLoadedTabs[0]?.docId || initialLoadedDocs[0]?.id || '');
     activeTabId = initialActive;
 
-    // 2. Load settings, initialize theme palette & i18n
+    // 2. Load settings, theme, font & i18n
     const initialSettings = loadSettings();
     settings = initialSettings;
     applyThemePalette(initialSettings.customPalette || null, initialSettings.themeMode);
     initI18n(initialSettings.uiLanguage);
 
-    // Apply global font
     if (initialSettings.customFontData && initialSettings.customFontName) {
       registerCustomFontData(initialSettings.customFontName, initialSettings.customFontData);
       applyAppFont(`'${initialSettings.customFontName}', sans-serif`);
@@ -160,16 +167,189 @@
       applyAppFont(initialSettings.appFontFamily);
     }
 
-    // 3. Screen breakpoint handling
     if (window.innerWidth < 768) {
       isSidebarOpen = false;
+      isDocsBarOpen = false;
     }
 
-    // 4. Auto-save on window exit / tab navigation / close & Ctrl+K global shortcut
+    // 3. Hydrate OS DPAPI Vault secrets, Disk workspace, Antigravity Live MCP Bridge & GitHub Auto-Updater
+    (async () => {
+      const hydratedSettings = await hydrateSecretsFromVault(initialSettings);
+      settings = hydratedSettings;
+      configureAntigravityConnection({
+        lsAddress: hydratedSettings.antigravityLsAddress || '',
+        csrfToken: hydratedSettings.antigravityCsrfToken || '',
+        model: hydratedSettings.antigravityModel || 'pro'
+      });
+
+      const diskDocs = await hydrateDocsFromDisk();
+      if (diskDocs && diskDocs.length > 0 && docs.length <= initialLoadedDocs.length) {
+        // Merge any extra documents created while DokAI was closed via stdio MCP server
+        const localIds = new Set(docs.map((d) => d.id));
+        const newFromDisk = diskDocs.filter((d) => !localIds.has(d.id));
+        if (newFromDisk.length > 0) {
+          docs = [...newFromDisk, ...docs];
+        }
+      }
+
+      await initAntigravityBridge();
+      syncWorkspaceToBridgeDebounced(docs, currentDoc?.id, activeSectionId);
+
+      if (hydratedSettings.autoCheckUpdates !== false) {
+        setTimeout(() => {
+          checkForUpdates(true).then((hasUpdate) => {
+            if (hasUpdate && !updateState.dismissed) {
+              // Subtle badge appears in TitleBar; toast already shown
+            }
+          });
+        }, 3000);
+      }
+    })();
+
+    // 4. Live Antigravity MCP Mutation Listener (real-time editor & Mind Map sync!)
+    const unlistenMcp = onMcpMutation((ev) => {
+      if (ev.action === 'create_document' && ev.document) {
+        const newDoc = ev.document as Documentation;
+        if (!docs.some((d) => d.id === newDoc.id)) {
+          docs = [newDoc, ...docs];
+        }
+        openDocInTab(newDoc.id);
+        showToast({
+          type: 'success',
+          title: 'Antigravity Created Document',
+          message: `"${newDoc.title}" was pushed live via Antigravity MCP.`
+        });
+      } else if (ev.action === 'update_section' && ev.docId) {
+        const now = new Date().toISOString();
+        docs = docs.map((d) => {
+          if (d.id !== ev.docId) return d;
+          const existing = d.sections.find((s) => s.id === ev.sectionId);
+          const diff = computeSectionDiff(existing?.content || '', ev.content || '');
+          let nextSections: DocSection[];
+          if (existing) {
+            nextSections = d.sections.map((s) =>
+              s.id === ev.sectionId
+                ? {
+                    ...s,
+                    title: ev.title || s.title,
+                    content: ev.content || s.content,
+                    updatedAt: now
+                  }
+                : s
+            );
+          } else {
+            nextSections = [
+              ...d.sections,
+              {
+                id: ev.sectionId || `sec-agy-${Date.now()}`,
+                title: ev.title || `Section ${d.sections.length + 1}`,
+                slug: slugifyHeading(ev.title || 'section'),
+                order: d.sections.length + 1,
+                content: ev.content || '',
+                createdAt: now,
+                updatedAt: now
+              }
+            ];
+          }
+          return appendDocChange(
+            { ...d, sections: nextSections },
+            {
+              type: 'antigravity_sync',
+              actor: 'antigravity',
+              sectionId: ev.sectionId,
+              sectionTitle: ev.title || existing?.title,
+              summary: ev.changeSummary || `Updated section "${ev.title || existing?.title}" via Antigravity MCP`,
+              wordDelta: diff.wordDelta,
+              addedHeadings: diff.addedHeadings,
+              addedCodeBlocks: diff.addedCodeBlocks,
+              diffPreview: diff.diffPreview
+            }
+          );
+        });
+        showToast({
+          type: 'success',
+          title: 'Antigravity Synced Section',
+          message: `Live update applied to "${ev.title || ev.sectionId}".`
+        });
+      } else if (ev.action === 'enhance_document' && ev.docId && Array.isArray(ev.sections)) {
+        handleDocEnhanced(ev.docId, ev.sections as DocSection[], 'antigravity', ev.changeSummary);
+        showToast({
+          type: 'success',
+          title: 'Antigravity Enhanced Document',
+          message: ev.changeSummary || 'All sections updated live via Antigravity MCP.'
+        });
+      } else if (ev.action === 'audit_report' && ev.report) {
+        const report = ev.report as DocAnalysisReport;
+        pushedAuditReport = report;
+        if (report.docId) openDocInTab(report.docId);
+        isDocAnalysisModalOpen = true;
+        docs = docs.map((d) =>
+          d.id === report.docId
+            ? appendDocChange(d, {
+                type: 'ai_audited',
+                actor: 'antigravity',
+                summary: `Antigravity audit completed (Health Score: ${report.healthScore}/100, ${report.totalIssues} findings)`
+              })
+            : d
+        );
+        showToast({
+          type: 'info',
+          title: 'Antigravity Audit Ready',
+          message: `Health Score: ${ev.report.healthScore}/100 (${ev.report.totalIssues} findings).`
+        });
+      }
+    });
+
+    // 5. Complete Global Keyboard Shortcuts (matching README 100%)
     function handleGlobalKeyDown(e: KeyboardEvent) {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      const target = e.target as HTMLElement | null;
+      const inEditable =
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLInputElement ||
+        target?.isContentEditable;
+
+      if (e.key === 'Escape') {
+        if (closeTopmostModal()) e.preventDefault();
+        return;
+      }
+
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod) return;
+      const key = e.key.toLowerCase();
+
+      if (key === 'k') {
         e.preventDefault();
         isCommandPaletteOpen = !isCommandPaletteOpen;
+      } else if (key === 'n' && !e.shiftKey) {
+        e.preventDefault();
+        handleNewTabClick();
+      } else if (key === 'a' && e.shiftKey) {
+        e.preventDefault();
+        isAiModalOpen = true;
+      } else if (key === 's' && e.shiftKey) {
+        e.preventDefault();
+        isSettingsModalOpen = true;
+      } else if (key === 'e' && e.shiftKey) {
+        e.preventDefault();
+        isImportExportModalOpen = true;
+      } else if (key === 'g' && e.shiftKey) {
+        e.preventDefault();
+        isAntigravityHubOpen = !isAntigravityHubOpen;
+      } else if (key === 'm' && (e.shiftKey || !inEditable)) {
+        e.preventDefault();
+        viewMode = viewMode === 'mindmap' ? 'split' : 'mindmap';
+      } else if (key === 'e' && !e.shiftKey && !inEditable) {
+        e.preventDefault();
+        const order: ViewMode[] = ['edit', 'split', 'preview'];
+        const idx = order.indexOf(viewMode);
+        viewMode = order[(idx + 1) % order.length];
+      } else if (key === 'b' && !e.shiftKey && !inEditable) {
+        e.preventDefault();
+        isSidebarOpen = !isSidebarOpen;
+      } else if (key === 's' && !e.shiftKey) {
+        e.preventDefault();
+        flushAutoSave();
+        showToast({ type: 'success', title: 'Saved', message: 'Workspace synced locally.', durationMs: 2500 });
       }
     }
 
@@ -178,6 +358,8 @@
     window.addEventListener('keydown', handleGlobalKeyDown);
 
     return () => {
+      unlistenMcp();
+      if (editSnapshotTimer) clearTimeout(editSnapshotTimer);
       flushAutoSave();
       window.removeEventListener('beforeunload', flushAutoSave);
       window.removeEventListener('pagehide', flushAutoSave);
@@ -185,29 +367,20 @@
     };
   });
 
-  // State Persistence Effects
+  // State Persistence & Live Antigravity Bridge Sync Effects
   $effect(() => {
     if (docs.length > 0) {
       saveDocs(docs);
+      syncWorkspaceToBridgeDebounced(docs, currentDoc?.id, activeSectionId);
     }
   });
 
   $effect(() => {
-    if (tabs.length > 0) {
-      saveTabs(tabs);
-    }
+    if (tabs.length > 0) saveTabs(tabs);
   });
 
   $effect(() => {
-    if (activeTabId) {
-      saveActiveTabId(activeTabId);
-    }
-  });
-
-  $effect(() => {
-    if (settings) {
-      saveSettings(settings);
-    }
+    if (activeTabId) saveActiveTabId(activeTabId);
   });
 
   // Tab Switching & Management
@@ -217,11 +390,9 @@
 
   function closeTab(docIdToClose: string) {
     if (tabs.length <= 1) return;
-
-    const index = tabs.findIndex(t => t.docId === docIdToClose);
-    const newTabs = tabs.filter(t => t.docId !== docIdToClose);
+    const index = tabs.findIndex((t) => t.docId === docIdToClose);
+    const newTabs = tabs.filter((t) => t.docId !== docIdToClose);
     tabs = newTabs;
-
     if (activeTabId === docIdToClose) {
       const nextIndex = Math.min(index, newTabs.length - 1);
       activeTabId = newTabs[nextIndex].docId;
@@ -229,10 +400,9 @@
   }
 
   function openDocInTab(docId: string) {
-    const doc = docs.find(d => d.id === docId);
+    const doc = docs.find((d) => d.id === docId);
     if (!doc) return;
-
-    const existingTab = tabs.find(t => t.docId === docId);
+    const existingTab = tabs.find((t) => t.docId === docId);
     if (existingTab) {
       activeTabId = docId;
     } else {
@@ -253,7 +423,6 @@
     isNewDocModalOpen = true;
   }
 
-  // Reorder tabs along X-axis
   function handleReorderTabs(fromIndex: number, toIndex: number) {
     if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0) return;
     const reordered = [...tabs];
@@ -262,122 +431,259 @@
     tabs = reordered;
   }
 
-  // Section Navigation
   function handleSelectSection(secId: string) {
     if (!currentTab) return;
-    tabs = tabs.map(t => (t.docId === activeTabId ? { ...t, activeSectionId: secId } : t));
+    tabs = tabs.map((t) => (t.docId === activeTabId ? { ...t, activeSectionId: secId } : t));
   }
 
-  // Content Auto-Save
+  // Content Auto-Save + Debounced Mind Map Diff History
   function handleUpdateContent(newContent: string) {
     if (!currentDoc || !activeSectionId) return;
+    const docId = currentDoc.id;
+    const secId = activeSectionId;
+    const secObj = currentDoc.sections.find((s) => s.id === secId);
+    const secTitle = secObj?.title || 'Section';
+    const key = `${docId}:${secId}`;
+    if (!editBaselineMap.has(key)) {
+      editBaselineMap.set(key, secObj?.content || '');
+    }
 
-    docs = docs.map(d => {
-      if (d.id === currentDoc.id) {
-        return {
-          ...d,
-          updatedAt: new Date().toISOString(),
-          sections: d.sections.map(s => {
-            if (s.id === activeSectionId) {
-              return { ...s, content: newContent };
-            }
-            return s;
-          })
-        };
-      }
-      return d;
+    const now = new Date().toISOString();
+    docs = docs.map((d) => {
+      if (d.id !== docId) return d;
+      return {
+        ...d,
+        updatedAt: now,
+        sections: d.sections.map((s) =>
+          s.id === secId ? { ...s, content: newContent, updatedAt: now } : s
+        )
+      };
     });
+
+    if (editSnapshotTimer) clearTimeout(editSnapshotTimer);
+    editSnapshotTimer = setTimeout(() => {
+      const baseline = editBaselineMap.get(key) ?? '';
+      editBaselineMap.delete(key);
+      if (baseline === newContent) return;
+      const diff = computeSectionDiff(baseline, newContent);
+      const parts: string[] = [];
+      if (diff.addedHeadings.length > 0) parts.push(`+${diff.addedHeadings.length} heading(s)`);
+      if (diff.addedCodeBlocks.length > 0) parts.push(`+${diff.addedCodeBlocks.join('/')} code`);
+      if (diff.wordDelta !== 0) parts.push(`${diff.wordDelta > 0 ? '+' : ''}${diff.wordDelta} words`);
+      const detail = parts.length > 0 ? ` (${parts.join(', ')})` : '';
+      docs = docs.map((d) =>
+        d.id === docId
+          ? appendDocChange(d, {
+              type: 'section_edited',
+              actor: 'user',
+              sectionId: secId,
+              sectionTitle: secTitle,
+              summary: `Edited "${secTitle}"${detail}`,
+              wordDelta: diff.wordDelta,
+              addedHeadings: diff.addedHeadings,
+              addedCodeBlocks: diff.addedCodeBlocks,
+              diffPreview: diff.diffPreview
+            })
+          : d
+      );
+    }, 2200);
   }
 
-  // Section Addition
-  function handleAddSection() {
+  function handleAddSection(customTitle?: string) {
     if (!currentDoc) return;
+    const now = new Date().toISOString();
     const newOrder = currentDoc.sections.length + 1;
     const newSecId = 'sec-' + Date.now();
-    const newSection = {
+    const newTitle = customTitle?.trim() || `${newOrder}. New Section`;
+    const newSection: DocSection = {
       id: newSecId,
-      title: `${newOrder}. New Section`,
-      slug: `section-${newOrder}`,
+      title: newTitle,
+      slug: slugifyHeading(newTitle),
       order: newOrder,
-      content: `## ${newOrder}. New Section\n\nAuthor your technical content here.`
+      content: `## ${newTitle}\n\nAuthor your technical content here.`,
+      createdAt: now,
+      updatedAt: now
     };
 
-    docs = docs.map(d => {
-      if (d.id === currentDoc.id) {
-        return {
-          ...d,
-          updatedAt: new Date().toISOString(),
-          sections: [...d.sections, newSection]
-        };
-      }
-      return d;
-    });
-
+    docs = docs.map((d) =>
+      d.id === currentDoc.id
+        ? appendDocChange(
+            { ...d, sections: [...d.sections, newSection] },
+            {
+              type: 'section_added',
+              actor: 'user',
+              sectionId: newSecId,
+              sectionTitle: newTitle,
+              summary: `Added new section "${newTitle}"`,
+              wordDelta: 6
+            }
+          )
+        : d
+    );
     handleSelectSection(newSecId);
   }
 
-  // Section Deletion
+  function handleDuplicateSection(secId: string) {
+    if (!currentDoc) return;
+    const orig = currentDoc.sections.find((s) => s.id === secId);
+    if (!orig) return;
+    const now = new Date().toISOString();
+    const copyId = 'sec-' + Date.now();
+    const copyTitle = `${orig.title} (Copy)`;
+    const idx = currentDoc.sections.findIndex((s) => s.id === secId);
+    const list = [...currentDoc.sections];
+    list.splice(idx + 1, 0, {
+      ...orig,
+      id: copyId,
+      title: copyTitle,
+      slug: slugifyHeading(copyTitle),
+      createdAt: now,
+      updatedAt: now
+    });
+    const reordered = list.map((s, i) => ({ ...s, order: i + 1 }));
+
+    docs = docs.map((d) =>
+      d.id === currentDoc.id
+        ? appendDocChange(
+            { ...d, sections: reordered },
+            {
+              type: 'section_added',
+              actor: 'user',
+              sectionId: copyId,
+              sectionTitle: copyTitle,
+              summary: `Duplicated section "${orig.title}"`
+            }
+          )
+        : d
+    );
+    handleSelectSection(copyId);
+  }
+
   function handleDeleteSection(secId: string) {
     if (!currentDoc || currentDoc.sections.length <= 1) return;
+    const target = currentDoc.sections.find((s) => s.id === secId);
+    const remaining = currentDoc.sections
+      .filter((s) => s.id !== secId)
+      .map((s, i) => ({ ...s, order: i + 1 }));
 
-    docs = docs.map(d => {
-      if (d.id === currentDoc.id) {
-        const remaining = d.sections.filter(s => s.id !== secId);
-        return {
-          ...d,
-          updatedAt: new Date().toISOString(),
-          sections: remaining
-        };
-      }
-      return d;
-    });
+    docs = docs.map((d) =>
+      d.id === currentDoc.id
+        ? appendDocChange(
+            { ...d, sections: remaining },
+            {
+              type: 'section_deleted',
+              actor: 'user',
+              sectionTitle: target?.title,
+              summary: `Deleted section "${target?.title || secId}"`
+            }
+          )
+        : d
+    );
 
-    if (activeSectionId === secId) {
-      const firstRemaining = currentDoc.sections.find(s => s.id !== secId);
-      if (firstRemaining) {
-        handleSelectSection(firstRemaining.id);
-      }
+    if (activeSectionId === secId && remaining[0]) {
+      handleSelectSection(remaining[0].id);
     }
   }
 
-  // Section Renaming
   function handleRenameSection(secId: string, newTitle: string) {
     if (!currentDoc) return;
-
-    docs = docs.map(d => {
-      if (d.id === currentDoc.id) {
-        return {
-          ...d,
-          updatedAt: new Date().toISOString(),
-          sections: d.sections.map(s => (s.id === secId ? { ...s, title: newTitle } : s))
-        };
-      }
-      return d;
-    });
+    const now = new Date().toISOString();
+    const oldTitle = currentDoc.sections.find((s) => s.id === secId)?.title || '';
+    docs = docs.map((d) =>
+      d.id === currentDoc.id
+        ? appendDocChange(
+            {
+              ...d,
+              sections: d.sections.map((s) =>
+                s.id === secId
+                  ? { ...s, title: newTitle, slug: slugifyHeading(newTitle), updatedAt: now }
+                  : s
+              )
+            },
+            {
+              type: 'section_renamed',
+              actor: 'user',
+              sectionId: secId,
+              sectionTitle: newTitle,
+              summary: `Renamed "${oldTitle}" → "${newTitle}"`
+            }
+          )
+        : d
+    );
   }
 
-  // Section Reordering
+  function handleReorderSections(fromIndex: number, toIndex: number) {
+    if (!currentDoc || fromIndex === toIndex) return;
+    const list = [...currentDoc.sections];
+    const [moved] = list.splice(fromIndex, 1);
+    list.splice(toIndex, 0, moved);
+    const reordered = list.map((s, i) => ({ ...s, order: i + 1 }));
+
+    docs = docs.map((d) =>
+      d.id === currentDoc.id
+        ? appendDocChange(
+            { ...d, sections: reordered },
+            {
+              type: 'section_reordered',
+              actor: 'user',
+              sectionId: moved.id,
+              sectionTitle: moved.title,
+              summary: `Reordered section "${moved.title}" to position #${toIndex + 1}`
+            }
+          )
+        : d
+    );
+  }
+
   function handleMoveSection(secId: string, direction: 'up' | 'down') {
     if (!currentDoc) return;
-    const index = currentDoc.sections.findIndex(s => s.id === secId);
+    const index = currentDoc.sections.findIndex((s) => s.id === secId);
     if (index === -1) return;
-    if (direction === 'up' && index === 0) return;
-    if (direction === 'down' && index === currentDoc.sections.length - 1) return;
-
     const targetIndex = direction === 'up' ? index - 1 : index + 1;
-    const list = [...currentDoc.sections];
-    const [moved] = list.splice(index, 1);
-    list.splice(targetIndex, 0, moved);
-
-    docs = docs.map(d => {
-      if (d.id === currentDoc.id) {
-        return { ...d, updatedAt: new Date().toISOString(), sections: list };
-      }
-      return d;
-    });
+    if (targetIndex < 0 || targetIndex >= currentDoc.sections.length) return;
+    handleReorderSections(index, targetIndex);
   }
 
-  // Document Metadata Update
+  function handleAddMindMapNode(node: Omit<MindMapCustomNode, 'id' | 'createdAt'>) {
+    if (!currentDoc) return;
+    const now = new Date().toISOString();
+    const newNode: MindMapCustomNode = {
+      ...node,
+      id: `mmn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      createdAt: now
+    };
+    docs = docs.map((d) =>
+      d.id === currentDoc.id
+        ? appendDocChange(
+            { ...d, mindMapNotes: [...(d.mindMapNotes || []), newNode] },
+            {
+              type: 'section_edited',
+              actor: node.actor,
+              sectionId: node.parentId === 'root' ? undefined : node.parentId,
+              summary: `Added Mind Map concept node "${node.label}"`
+            }
+          )
+        : d
+    );
+  }
+
+  function handleDeleteMindMapNode(noteId: string) {
+    if (!currentDoc) return;
+    const removed = (currentDoc.mindMapNotes || []).find((n) => n.id === noteId);
+    docs = docs.map((d) =>
+      d.id === currentDoc.id
+        ? appendDocChange(
+            { ...d, mindMapNotes: (d.mindMapNotes || []).filter((n) => n.id !== noteId) },
+            {
+              type: 'section_edited',
+              actor: 'user',
+              summary: `Removed Mind Map concept node "${removed?.label || noteId}"`
+            }
+          )
+        : d
+    );
+  }
+
   function handleEditDocMeta() {
     if (!currentDoc) return;
     editingDocForMeta = currentDoc;
@@ -385,20 +691,23 @@
   }
 
   function handleSaveDoc(docData: Partial<Documentation>) {
+    const now = new Date().toISOString();
     if (editingDocForMeta) {
-      docs = docs.map(d => {
-        if (d.id === editingDocForMeta?.id) {
-          return {
-            ...d,
-            ...docData,
-            updatedAt: new Date().toISOString()
-          };
-        }
-        return d;
-      });
-
-      tabs = tabs.map(t =>
-        t.docId === editingDocForMeta?.id ? { ...t, title: docData.title || t.title } : t
+      const targetId = editingDocForMeta.id;
+      docs = docs.map((d) =>
+        d.id === targetId
+          ? appendDocChange(
+              { ...d, ...docData },
+              {
+                type: 'meta_updated',
+                actor: 'user',
+                summary: `Updated metadata (${docData.title || d.title} · v${docData.version || d.version})`
+              }
+            )
+          : d
+      );
+      tabs = tabs.map((t) =>
+        t.docId === targetId ? { ...t, title: docData.title || t.title } : t
       );
       showToast({
         type: 'success',
@@ -416,19 +725,29 @@
         category: docData.category || 'General',
         author: docData.author || 'DokAI Team',
         tags: docData.tags || ['dokai'],
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
+        createdAt: now,
+        updatedAt: now,
         sections: docData.sections || [
           {
             id: 'sec-1',
             title: '1. Introduction',
             slug: 'intro',
             order: 1,
-            content: `# ${docData.title || 'New Document'}\n\nStart authoring content here.`
+            content: `## 1. Introduction\n\nStart authoring content here.`,
+            createdAt: now,
+            updatedAt: now
+          }
+        ],
+        changeHistory: [
+          {
+            id: `chg-${Date.now()}`,
+            timestamp: now,
+            type: 'created',
+            actor: 'user',
+            summary: `Created document "${docData.title || 'New Document'}"`
           }
         ]
       };
-
       docs = [newDoc, ...docs];
       openDocInTab(newDoc.id);
       showToast({
@@ -439,95 +758,133 @@
     }
   }
 
-  // AI Generated Document Handler
   function handleDocCreatedByAi(newDoc: Documentation) {
-    docs = [newDoc, ...docs];
-    openDocInTab(newDoc.id);
+    const withHistory: Documentation =
+      newDoc.changeHistory && newDoc.changeHistory.length > 0
+        ? newDoc
+        : appendDocChange(newDoc, {
+            type: 'created',
+            actor: newDoc.author === 'Antigravity AI' ? 'antigravity' : 'ai',
+            summary: `AI generated "${newDoc.title}" (${newDoc.sections.length} sections)`
+          });
+    docs = [withHistory, ...docs];
+    openDocInTab(withHistory.id);
   }
 
-  // Active Document AI Enhancement Handler (Strictly isolates updates to target doc only)
-  function handleDocEnhanced(docId: string, updatedSections: DocSection[]) {
-    docs = docs.map(d => {
-      if (d.id === docId) {
-        return {
-          ...d,
-          sections: updatedSections,
-          updatedAt: new Date().toISOString()
-        };
-      }
-      return d;
-    });
+  function handleDocEnhanced(
+    docId: string,
+    updatedSections: DocSection[],
+    actor: 'ai' | 'antigravity' = 'ai',
+    customSummary?: string
+  ) {
+    const now = new Date().toISOString();
+    docs = docs.map((d) =>
+      d.id === docId
+        ? appendDocChange(
+            {
+              ...d,
+              sections: updatedSections.map((s) => ({ ...s, updatedAt: now }))
+            },
+            {
+              type: actor === 'antigravity' ? 'antigravity_sync' : 'ai_enhanced',
+              actor,
+              summary:
+                customSummary ||
+                `${actor === 'antigravity' ? 'Antigravity' : 'AI'} revised all ${updatedSections.length} sections`
+            }
+          )
+        : d
+    );
     flushAutoSave();
   }
 
-  // Active Section Targeted AI Enhancement Handler (Strictly updates only the target section)
-  function handleSectionUpdated(updatedSection: DocSection, targetDocId?: string) {
+  function handleSectionUpdated(
+    updatedSection: DocSection,
+    targetDocId?: string,
+    actor: 'ai' | 'antigravity' = 'ai'
+  ) {
     const docId = targetDocId || currentDoc?.id;
     if (!docId) return;
-    docs = docs.map(d => {
-      if (d.id === docId) {
-        return {
+    const now = new Date().toISOString();
+    docs = docs.map((d) => {
+      if (d.id !== docId) return d;
+      const orig = d.sections.find((s) => s.id === updatedSection.id);
+      const diff = computeSectionDiff(orig?.content || '', updatedSection.content);
+      return appendDocChange(
+        {
           ...d,
-          sections: d.sections.map(s => s.id === updatedSection.id ? updatedSection : s),
-          updatedAt: new Date().toISOString()
-        };
-      }
-      return d;
+          sections: d.sections.map((s) =>
+            s.id === updatedSection.id ? { ...updatedSection, updatedAt: now } : s
+          )
+        },
+        {
+          type: actor === 'antigravity' ? 'antigravity_sync' : 'ai_enhanced',
+          actor,
+          sectionId: updatedSection.id,
+          sectionTitle: updatedSection.title,
+          summary: `${actor === 'antigravity' ? 'Antigravity' : 'AI'} enhanced section "${updatedSection.title}"`,
+          wordDelta: diff.wordDelta,
+          addedHeadings: diff.addedHeadings,
+          addedCodeBlocks: diff.addedCodeBlocks,
+          diffPreview: diff.diffPreview
+        }
+      );
     });
     flushAutoSave();
   }
 
-  // Document Deletion
   function handleDeleteDoc(docIdToDelete: string) {
     if (docs.length <= 1) return;
-
-    docs = docs.filter(d => d.id !== docIdToDelete);
-    tabs = tabs.filter(t => t.docId !== docIdToDelete);
-
+    docs = docs.filter((d) => d.id !== docIdToDelete);
+    tabs = tabs.filter((t) => t.docId !== docIdToDelete);
     if (activeTabId === docIdToDelete) {
-      const fallback = tabs[0]?.docId || docs[0]?.id || '';
-      activeTabId = fallback;
+      activeTabId = tabs[0]?.docId || docs[0]?.id || '';
     }
   }
 
-  // Document Cloning
-  function handleCloneDoc(docIdToClone: string) {
-    const original = docs.find(d => d.id === docIdToClone);
-    if (!original) return;
+  function handleTogglePinDoc(docId: string) {
+    docs = docs.map((d) => (d.id === docId ? { ...d, pinned: !d.pinned } : d));
+  }
 
+  function handleCloneDoc(docIdToClone: string) {
+    const original = docs.find((d) => d.id === docIdToClone);
+    if (!original) return;
+    const now = new Date().toISOString();
     const clonedId = 'doc-' + Date.now();
     const clonedDoc: Documentation = {
       ...original,
       id: clonedId,
       title: `${original.title} (Copy)`,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      sections: original.sections.map(s => ({
+      pinned: false,
+      createdAt: now,
+      updatedAt: now,
+      sections: original.sections.map((s) => ({
         ...s,
         id: 'sec-' + Math.random().toString(36).substring(2, 8)
-      }))
+      })),
+      changeHistory: [
+        {
+          id: `chg-${Date.now()}`,
+          timestamp: now,
+          type: 'created',
+          actor: 'user',
+          summary: `Cloned from "${original.title}"`
+        }
+      ]
     };
-
     docs = [clonedDoc, ...docs];
     openDocInTab(clonedId);
   }
 
-  // Import Handler
   function handleImportSuccess(importedDocs: Documentation[]) {
     const newDocsList = [...docs];
     for (const imp of importedDocs) {
-      const idx = newDocsList.findIndex(d => d.id === imp.id);
-      if (idx >= 0) {
-        newDocsList[idx] = imp;
-      } else {
-        newDocsList.unshift(imp);
-      }
+      const idx = newDocsList.findIndex((d) => d.id === imp.id);
+      if (idx >= 0) newDocsList[idx] = imp;
+      else newDocsList.unshift(imp);
     }
     docs = newDocsList;
-
-    if (importedDocs[0]) {
-      openDocInTab(importedDocs[0].id);
-    }
+    if (importedDocs[0]) openDocInTab(importedDocs[0].id);
     showToast({
       type: 'success',
       title: 'Documents Imported',
@@ -535,8 +892,7 @@
     });
   }
 
-  // Settings & Theme Management
-  function handleUpdateSettings(newSettings: AppSettings) {
+  async function handleUpdateSettings(newSettings: AppSettings) {
     settings = newSettings;
     applyThemePalette(newSettings.customPalette || null, newSettings.themeMode);
     if (newSettings.customFontData && newSettings.customFontName) {
@@ -545,30 +901,17 @@
     } else if (newSettings.appFontFamily) {
       applyAppFont(newSettings.appFontFamily);
     }
+    await saveSecretsToVault(newSettings);
     showToast({
       type: 'success',
       title: 'Settings Saved',
-      message: 'Your preferences, AI provider, font, and theme have been updated.'
+      message: 'Preferences, encrypted credentials, font, and theme updated.'
     });
   }
 
-  // Toggle Both Sidebars (Sidebar & DocsBar)
-  function handleToggleSidebars() {
-    if (isSidebarOpen || isDocsBarOpen) {
-      isSidebarOpen = false;
-      isDocsBarOpen = false;
-    } else {
-      isSidebarOpen = true;
-      isDocsBarOpen = true;
-    }
-  }
-
-  // Sidebar Resizing
   function handleResizeSidebarWidth(newWidth: number) {
-    settings = {
-      ...settings,
-      sidebarWidth: newWidth
-    };
+    settings = { ...settings, sidebarWidth: newWidth };
+    saveSettings(settings, true);
   }
 
   function handleSelectDocSectionFromPalette(docId: string, secId: string) {
@@ -576,6 +919,13 @@
     setTimeout(() => {
       tabs = tabs.map((t) => (t.docId === docId ? { ...t, activeSectionId: secId } : t));
     }, 0);
+  }
+
+  function switchProviderToAntigravity() {
+    if (settings.aiProvider !== 'antigravity') {
+      settings = { ...settings, aiProvider: 'antigravity' };
+      saveSettings(settings, true);
+    }
   }
 </script>
 
@@ -590,6 +940,8 @@
     onNewTabClick={handleNewTabClick}
     onReorderTabs={handleReorderTabs}
     onOpenAiModal={() => (isAiModalOpen = true)}
+    onOpenAntigravityHub={() => (isAntigravityHubOpen = true)}
+    onOpenUpdateModal={() => (isUpdateModalOpen = true)}
     onOpenImportExport={() => (isImportExportModalOpen = true)}
     onToggleDocsBar={() => (isDocsBarOpen = !isDocsBarOpen)}
     onOpenSettings={() => (isSettingsModalOpen = true)}
@@ -609,6 +961,7 @@
         onCreateNewDoc={handleNewTabClick}
         onCloneDoc={handleCloneDoc}
         onDeleteDoc={handleDeleteDoc}
+        onTogglePinDoc={handleTogglePinDoc}
         onToggleOpen={() => (isDocsBarOpen = false)}
         onTogglePosition={() => (docsBarPosition = 'right')}
       />
@@ -622,29 +975,42 @@
       sidebarWidth={settings.sidebarWidth}
       onSelectSection={handleSelectSection}
       onAddSection={handleAddSection}
+      onDuplicateSection={handleDuplicateSection}
       onDeleteSection={handleDeleteSection}
       onRenameSection={handleRenameSection}
       onMoveSection={handleMoveSection}
+      onReorderSections={handleReorderSections}
       onEditDocMeta={handleEditDocMeta}
-      onToggleSidebar={handleToggleSidebars}
+      onToggleSidebar={() => (isSidebarOpen = !isSidebarOpen)}
       onResizeWidth={handleResizeSidebarWidth}
+      onOpenMindMap={() => (viewMode = viewMode === 'mindmap' ? 'split' : 'mindmap')}
+      onOpenAudit={() => (isDocAnalysisModalOpen = true)}
+      onOpenAntigravity={() => (isAntigravityHubOpen = true)}
     />
 
-    <!-- Editor & Live Markdown Preview Workspace -->
+    <!-- Editor, Live Sanitized Preview & Living Mind Map Workspace -->
     <EditorPreview
+      doc={currentDoc}
       section={currentSection}
       allSections={currentDoc?.sections || []}
       docTitle={currentDoc?.title || ''}
       docAuthor={currentDoc?.author || ''}
+      bind:viewMode
+      codeTimeoutSecs={settings.codeTimeoutSecs ?? 15}
       onUpdateContent={handleUpdateContent}
       onSelectSection={handleSelectSection}
-      onToggleSidebar={handleToggleSidebars}
-      onOpenAiEnhance={() => {
+      onAddSection={handleAddSection}
+      onAddMindMapNode={handleAddMindMapNode}
+      onDeleteMindMapNote={handleDeleteMindMapNode}
+      onToggleSidebar={() => (isSidebarOpen = !isSidebarOpen)}
+      onOpenAiEnhance={(prefill) => {
         enhanceModalScope = 'section';
+        enhanceInitialDirective = prefill || '';
         isSectionEnhanceModalOpen = true;
       }}
       onOpenDocAnalysis={() => (isDocAnalysisModalOpen = true)}
-      isSidebarOpen={isSidebarOpen || isDocsBarOpen}
+      onOpenAntigravityHub={() => (isAntigravityHubOpen = true)}
+      {isSidebarOpen}
     />
 
     {#if docsBarPosition === 'right'}
@@ -657,6 +1023,7 @@
         onCreateNewDoc={handleNewTabClick}
         onCloneDoc={handleCloneDoc}
         onDeleteDoc={handleDeleteDoc}
+        onTogglePinDoc={handleTogglePinDoc}
         onToggleOpen={() => (isDocsBarOpen = false)}
         onTogglePosition={() => (docsBarPosition = 'left')}
       />
@@ -674,25 +1041,28 @@
     onDocCreated={handleDocCreatedByAi}
   />
 
-  <!-- Dual-Mode AI Enhance Modal (Active Section Only OR Revise All Sections) -->
   <AiSectionEnhanceModal
     isOpen={isSectionEnhanceModalOpen}
     initialScope={enhanceModalScope}
+    initialDirective={enhanceInitialDirective}
     doc={currentDoc}
     section={currentSection}
     apiKey={activeAiApiKey}
     provider={settings.aiProvider}
     selectedModel={activeAiModel}
     openrouterModel={settings.openrouterModel}
-    onClose={() => (isSectionEnhanceModalOpen = false)}
+    onClose={() => {
+      isSectionEnhanceModalOpen = false;
+      enhanceInitialDirective = '';
+    }}
     onSectionUpdated={handleSectionUpdated}
     onDocEnhanced={handleDocEnhanced}
   />
 
-  <!-- Document Inaccuracy & Accuracy Technical Audit Report Modal -->
   <AiDocAnalysisModal
     isOpen={isDocAnalysisModalOpen}
     doc={currentDoc}
+    externalReport={pushedAuditReport}
     apiKey={activeAiApiKey}
     provider={settings.aiProvider}
     selectedModel={activeAiModel}
@@ -700,6 +1070,32 @@
     onClose={() => (isDocAnalysisModalOpen = false)}
     onSelectSection={handleSelectSection}
     onSectionUpdated={handleSectionUpdated}
+  />
+
+  <AntigravityHubModal
+    isOpen={isAntigravityHubOpen}
+    onClose={() => (isAntigravityHubOpen = false)}
+    onQuickCreateWithAntigravity={() => {
+      switchProviderToAntigravity();
+      isAntigravityHubOpen = false;
+      isAiModalOpen = true;
+    }}
+    onQuickEnhanceWithAntigravity={() => {
+      switchProviderToAntigravity();
+      isAntigravityHubOpen = false;
+      enhanceModalScope = 'section';
+      isSectionEnhanceModalOpen = true;
+    }}
+    onQuickAuditWithAntigravity={() => {
+      switchProviderToAntigravity();
+      isAntigravityHubOpen = false;
+      isDocAnalysisModalOpen = true;
+    }}
+  />
+
+  <UpdateBanner
+    isOpen={isUpdateModalOpen}
+    onClose={() => (isUpdateModalOpen = false)}
   />
 
   <NewDocModal
@@ -725,6 +1121,7 @@
     {settings}
     onClose={() => (isSettingsModalOpen = false)}
     onUpdateSettings={handleUpdateSettings}
+    onOpenAntigravityHub={() => (isAntigravityHubOpen = true)}
   />
 
   <CommandPaletteModal
@@ -732,26 +1129,24 @@
     {docs}
     onClose={() => (isCommandPaletteOpen = false)}
     onSelectDocSection={handleSelectDocSectionFromPalette}
-    onCreateNewDoc={() => {
-      editingDocForMeta = null;
-      isNewDocModalOpen = true;
-    }}
+    onCreateNewDoc={handleNewTabClick}
     onOpenAiGenerator={() => (isAiModalOpen = true)}
     onOpenAiSectionEnhance={() => (isSectionEnhanceModalOpen = true)}
     onOpenDocAnalysis={() => (isDocAnalysisModalOpen = true)}
+    onOpenAntigravityHub={() => (isAntigravityHubOpen = true)}
+    onOpenMindMap={() => (viewMode = viewMode === 'mindmap' ? 'split' : 'mindmap')}
     onOpenImportExport={() => (isImportExportModalOpen = true)}
     onOpenSettings={() => (isSettingsModalOpen = true)}
-    onToggleSidebar={handleToggleSidebars}
+    onToggleSidebar={() => (isSidebarOpen = !isSidebarOpen)}
   />
 
-  <!-- Global Right-Side Dismissible Toast Notification Stack (30s auto-close) -->
   <ToastContainer />
 
-  <!-- Global Native-Feeling Desktop Context Menu (Suppresses Default Browser Menu in Production) -->
   <ContextMenu
     onNewDoc={handleNewTabClick}
     onOpenSearch={() => (isCommandPaletteOpen = true)}
     onOpenAiModal={() => (isAiModalOpen = true)}
+    onOpenAntigravityHub={() => (isAntigravityHubOpen = true)}
     onOpenSettings={() => (isSettingsModalOpen = true)}
     onEnhance={() => {
       enhanceModalScope = 'section';
@@ -762,12 +1157,13 @@
 
 <style>
   :global(:root) {
-    /* Global Dynamic Typography */
     --app-font: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
 
-    /* Default Pitch Black Theme Baseline */
+    /* Default OLED True Black Theme */
     --bg-base: #000000;
     --bg-surface: #0a0a0a;
+    --bg-hover: rgba(255, 255, 255, 0.06);
+    --bg-elevated: #121216;
     --titlebar-bg: #050505;
     --toolbar-bg: #0c0c0c;
     --sidebar-bg: #050505;
@@ -779,8 +1175,12 @@
     --text-primary: #ededed;
     --text-secondary: #888888;
     --accent-color: #6366f1;
-    --accent-subtle: rgba(99, 102, 241, 0.12);
+    --primary: #6366f1;
+    --accent-subtle: rgba(99, 102, 241, 0.14);
     --badge-bg: rgba(99, 102, 241, 0.18);
+    --danger-color: #ef4444;
+    --success-color: #10b981;
+    --warning-color: #f59e0b;
 
     --tab-inactive-text: #888888;
     --tab-hover-bg: rgba(255, 255, 255, 0.05);
@@ -791,7 +1191,7 @@
     --input-bg: #050505;
 
     --code-inline-bg: #141414;
-    --code-block-bg: #000000;
+    --code-block-bg: #06080f;
 
     --scrollbar-track: #050505;
     --scrollbar-thumb: #222222;
@@ -799,9 +1199,10 @@
   }
 
   :global([data-theme='light']) {
-    /* Default Light Theme Baseline */
     --bg-base: #f8fafc;
     --bg-surface: #ffffff;
+    --bg-hover: rgba(15, 23, 42, 0.06);
+    --bg-elevated: #f1f5f9;
     --titlebar-bg: #e2e8f0;
     --toolbar-bg: #f1f5f9;
     --sidebar-bg: #f8fafc;
@@ -813,7 +1214,8 @@
     --text-primary: #0f172a;
     --text-secondary: #64748b;
     --accent-color: #4f46e5;
-    --accent-subtle: rgba(79, 70, 229, 0.08);
+    --primary: #4f46e5;
+    --accent-subtle: rgba(79, 70, 229, 0.09);
     --badge-bg: rgba(79, 70, 229, 0.12);
 
     --tab-inactive-text: #64748b;
@@ -830,6 +1232,10 @@
     --scrollbar-track: rgba(241, 245, 249, 0.6);
     --scrollbar-thumb: #cbd5e1;
     --scrollbar-thumb-hover: #94a3b8;
+  }
+
+  :global([data-theme='light'] .markdown-body pre) {
+    color: #e2e8f0;
   }
 
   :global(body) {
@@ -854,7 +1260,6 @@
     box-sizing: border-box;
   }
 
-  /* Global Sleek Custom Scrollbars */
   :global(*::-webkit-scrollbar) {
     width: 6px;
     height: 6px;
@@ -879,7 +1284,6 @@
     background: transparent;
   }
 
-  /* Firefox Standard Scrollbar */
   :global(*) {
     scrollbar-width: thin;
     scrollbar-color: var(--scrollbar-thumb, #475569) var(--scrollbar-track, transparent);

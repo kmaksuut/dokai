@@ -17,6 +17,7 @@ import {
   getProviderLabel,
   hasUsableApiKey
 } from './ai/llmClient';
+import { executeTaskViaAntigravity } from './antigravity/antigravityBridge.svelte';
 import {
   buildMarkdownStyleGuide,
   cleanSectionTitle,
@@ -48,6 +49,8 @@ export interface AiGenerationParams {
   provider?: AiProvider;
   selectedModel?: string;
   openrouterModel?: string;
+  antigravityLsAddress?: string;
+  antigravityCsrfToken?: string;
   language?: OutputLanguage;
   depth?: DocDepth;
   onProgress?: (step: string, percentage: number) => void;
@@ -61,6 +64,8 @@ export interface AiEnhanceParams {
   provider?: AiProvider;
   selectedModel?: string;
   openrouterModel?: string;
+  antigravityLsAddress?: string;
+  antigravityCsrfToken?: string;
   onProgress?: (step: string, percentage: number) => void;
 }
 
@@ -150,7 +155,86 @@ export async function generateDocumentationWithAi(
   } = params;
 
   onProgress?.('Initializing DokAI generator engine...', 15);
-  await new Promise(r => setTimeout(r, 250));
+  await new Promise(r => setTimeout(r, 200));
+
+  // Direct Antigravity Live MCP Execution Path
+  if (provider === 'antigravity') {
+    const depthSpec = DEPTH_SPEC[depth] || DEPTH_SPEC.standard;
+    try {
+      const agyRes = await executeTaskViaAntigravity({
+        kind: 'generate',
+        title: title.trim() || topic.trim() || 'AI Documentation',
+        payload: {
+          title: title.trim() || topic.trim(),
+          topic: topic.trim() || title.trim(),
+          templateType,
+          category: getCategoryName(templateType),
+          description: description.trim(),
+          sourceCode: sourceCode.trim(),
+          language,
+          depth,
+          targetSections: depthSpec.sections,
+          targetWordsPerSection: depthSpec.words,
+          outlineHint: getTemplateOutline(templateType),
+          markdownStyleGuide: buildMarkdownStyleGuide(language)
+        },
+        lsAddress: params.antigravityLsAddress,
+        csrfToken: params.antigravityCsrfToken,
+        model: selectedModel,
+        onProgress,
+        signal: externalSignal
+      });
+
+      const sections = normalizeAndSanitizeSections(
+        Array.isArray(agyRes?.sections) ? agyRes.sections : [],
+        title || topic,
+        typeof agyRes?.markdown === 'string'
+          ? agyRes.markdown
+          : typeof agyRes === 'string'
+            ? agyRes
+            : undefined
+      );
+      if (sections.length === 0) {
+        throw new Error('Antigravity completed the task without returning any sections.');
+      }
+
+      const docId = 'doc-agy-' + Date.now() + '-' + Math.random().toString(36).substring(2, 6);
+      const now = new Date().toISOString();
+      onProgress?.('Documentation received from Antigravity!', 100);
+      return {
+        id: docId,
+        title: agyRes?.title || title.trim() || topic.trim() || 'Antigravity Documentation',
+        description:
+          agyRes?.description ||
+          description.trim() ||
+          `Comprehensive ${getCategoryName(templateType)} documentation authored via Antigravity MCP.`,
+        version: '1.0.0',
+        category: agyRes?.category || getCategoryName(templateType),
+        author: 'Antigravity AI',
+        tags:
+          Array.isArray(agyRes?.tags) && agyRes.tags.length > 0
+            ? agyRes.tags
+            : [(topic || title).toLowerCase().replace(/\s+/g, '-'), templateType, 'antigravity'],
+        createdAt: now,
+        updatedAt: now,
+        sections: sections.map((s) => ({ ...s, createdAt: now, updatedAt: now })),
+        changeHistory: [
+          {
+            id: `chg-${Date.now()}`,
+            timestamp: now,
+            type: 'antigravity_sync',
+            actor: 'antigravity',
+            summary: `Generated "${agyRes?.title || title.trim()}" (${sections.length} sections) directly via Antigravity MCP`
+          }
+        ]
+      };
+    } catch (err: any) {
+      if (err?.name === 'AbortError' || externalSignal?.aborted) {
+        throw new Error('Generation cancelled by user.');
+      }
+      throw new Error(`Antigravity Bridge Error: ${err?.message || String(err)}`);
+    }
+  }
 
   if (hasUsableApiKey(apiKey)) {
     const providerLabel = getProviderLabel(provider);
@@ -584,12 +668,14 @@ console.log("${safeTitle} initialized successfully!");
 
 Built on modular, event-driven design principles.
 
-\`\`\`mermaid
-flowchart LR
-  Client["Client App"] --> Gateway["API Gateway"]
-  Gateway --> Auth["Auth Service"]
-  Gateway --> Core["Core Engine"]
-  Core --> DB[("Primary Database")]
+\`\`\`text
+┌──────────────┐     ┌──────────────┐     ┌──────────────┐     ┌──────────────────┐
+│  Client App  │ ──▶ │ API Gateway  │ ──▶ │ Core Engine  │ ──▶ │ Primary Database │
+└──────────────┘     └──────┬───────┘     └──────────────┘     └──────────────────┘
+                            ▼
+                     ┌──────────────┐
+                     │ Auth Service │
+                     └──────────────┘
 \`\`\`
 
 ### Logical Layers
@@ -641,6 +727,56 @@ export async function enhanceDocumentationWithAi(
   await new Promise(r => setTimeout(r, 250));
 
   const goalDescription = getEnhancementGoalDescription(mode, customInstructions);
+
+  if (provider === 'antigravity') {
+    try {
+      const agyRes = await executeTaskViaAntigravity({
+        kind: 'enhance-doc',
+        title: `Revise All: ${doc.title}`,
+        docId: doc.id,
+        payload: {
+          docId: doc.id,
+          docTitle: doc.title,
+          category: doc.category,
+          mode,
+          goalDescription,
+          customInstructions: customInstructions || '',
+          sections: doc.sections.map((s) => ({ id: s.id, title: s.title, content: s.content }))
+        },
+        lsAddress: params.antigravityLsAddress,
+        csrfToken: params.antigravityCsrfToken,
+        model: selectedModel,
+        onProgress,
+        signal: externalSignal
+      });
+      const rawSecs = Array.isArray(agyRes?.sections) ? agyRes.sections : Array.isArray(agyRes) ? agyRes : [];
+      let enhancedSections = normalizeAndSanitizeSections(
+        rawSecs,
+        doc.title,
+        typeof agyRes?.markdown === 'string' ? agyRes.markdown : undefined
+      );
+      if (enhancedSections.length === 0) {
+        throw new Error('Antigravity did not return valid enhanced sections.');
+      }
+      const now = new Date().toISOString();
+      enhancedSections = enhancedSections.map((sec, idx) => {
+        const orig = doc.sections.find((o) => o.id === rawSecs[idx]?.id) || doc.sections[idx];
+        return {
+          ...sec,
+          id: orig?.id || sec.id,
+          order: idx + 1,
+          updatedAt: now
+        };
+      });
+      onProgress?.('Enhanced document received from Antigravity!', 100);
+      return enhancedSections;
+    } catch (err: any) {
+      if (err?.name === 'AbortError' || externalSignal?.aborted) {
+        throw new Error('Enhancement cancelled by user.');
+      }
+      throw new Error(`Antigravity Bridge Error: ${err?.message || String(err)}`);
+    }
+  }
 
   if (hasUsableApiKey(apiKey)) {
     const providerLabel = getProviderLabel(provider);
@@ -778,6 +914,53 @@ export async function enhanceSectionWithAi(
   onProgress?.(`Analyzing active section "${section.title}"...`, 20);
   await new Promise(r => setTimeout(r, 200));
 
+  if (provider === 'antigravity') {
+    try {
+      const cleanTitle = cleanSectionTitle(section.title, 'Section');
+      const agyRes = await executeTaskViaAntigravity({
+        kind: 'enhance-section',
+        title: `Enhance Section: ${section.title}`,
+        docId: params.docId,
+        sectionId: section.id,
+        payload: {
+          docId: params.docId,
+          docTitle,
+          sectionId: section.id,
+          sectionTitle: section.title,
+          currentContent: section.content,
+          instruction
+        },
+        model: selectedModel,
+        onProgress,
+        signal: externalSignal
+      });
+      const rawContent =
+        typeof agyRes?.content === 'string'
+          ? agyRes.content
+          : typeof agyRes?.markdown === 'string'
+            ? agyRes.markdown
+            : typeof agyRes === 'string'
+              ? agyRes
+              : '';
+      if (!rawContent.trim()) {
+        throw new Error('Antigravity returned empty Markdown content for this section.');
+      }
+      onProgress?.('Section enhancement delivered by Antigravity!', 100);
+      return {
+        ...section,
+        id: section.id,
+        title: typeof agyRes?.title === 'string' && agyRes.title.trim() ? agyRes.title.trim() : section.title,
+        content: sanitizeSectionMarkdown(rawContent, cleanTitle),
+        updatedAt: new Date().toISOString()
+      };
+    } catch (err: any) {
+      if (err?.name === 'AbortError' || externalSignal?.aborted) {
+        throw new Error('Section enhancement was cancelled.');
+      }
+      throw new Error(`Antigravity Bridge Error: ${err?.message || String(err)}`);
+    }
+  }
+
   if (hasUsableApiKey(apiKey)) {
     const providerLabel = getProviderLabel(provider);
     const modelLabel = getModelLabel(provider, openrouterModel, selectedModel);
@@ -889,6 +1072,59 @@ export async function analyzeDocumentWithAi(
   await new Promise(r => setTimeout(r, 250));
 
   const localReport = generateLocalAudit(doc);
+
+  if (provider === 'antigravity') {
+    try {
+      const agyRes = await executeTaskViaAntigravity({
+        kind: 'audit',
+        title: `Audit: ${doc.title}`,
+        docId: doc.id,
+        payload: {
+          docId: doc.id,
+          docTitle: doc.title,
+          category: doc.category,
+          sections: doc.sections.map((s) => ({ id: s.id, title: s.title, content: s.content })),
+          localLintFindings: localReport.issues
+        },
+        model: selectedModel,
+        onProgress,
+        signal: externalSignal
+      });
+      const aiIssues: DocAnalysisIssue[] = Array.isArray(agyRes?.issues)
+        ? agyRes.issues.map((iss: any, idx: number) => ({
+            id: iss.id || `agy-issue-${idx + 1}`,
+            sectionId: iss.sectionId,
+            sectionTitle: iss.sectionTitle || 'General',
+            severity: ['critical', 'inaccuracy', 'warning', 'suggestion'].includes(iss.severity)
+              ? iss.severity
+              : 'warning',
+            title: iss.title || 'Identified Issue',
+            explanation: iss.explanation || 'No explanation provided.',
+            suggestedFix: iss.suggestedFix || 'Review and update this section.',
+            snippet: iss.snippet
+          }))
+        : [];
+      onProgress?.('Audit report received from Antigravity!', 100);
+      return {
+        docId: doc.id,
+        docTitle: doc.title,
+        summary: agyRes?.summary || localReport.summary,
+        healthScore:
+          typeof agyRes?.healthScore === 'number'
+            ? Math.min(100, Math.max(0, Math.round(agyRes.healthScore)))
+            : localReport.healthScore,
+        totalIssues: aiIssues.length,
+        issues: aiIssues,
+        analyzedAt: new Date().toISOString(),
+        source: 'antigravity'
+      };
+    } catch (err: any) {
+      if (err?.name === 'AbortError' || externalSignal?.aborted) {
+        throw new Error('Document audit was cancelled.');
+      }
+      throw new Error(`Antigravity Bridge Error: ${err?.message || String(err)}`);
+    }
+  }
 
   if (hasUsableApiKey(apiKey)) {
     const providerLabel = getProviderLabel(provider);

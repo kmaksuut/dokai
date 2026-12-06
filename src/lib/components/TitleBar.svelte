@@ -3,6 +3,8 @@
   import type { TabItem } from '../types';
   import { t } from '$lib/i18n/index.svelte';
   import { aiTaskState, cancelAiTask, removeAiTask, type AiTaskKind } from '$lib/ai/aiTaskManager.svelte';
+  import { antigravityState } from '$lib/antigravity/antigravityBridge.svelte';
+  import { updateState, downloadAndInstallUpdate } from '$lib/updater.svelte';
 
   interface Props {
     tabs: TabItem[];
@@ -13,6 +15,8 @@
     onNewTabClick: () => void;
     onReorderTabs?: (fromIndex: number, toIndex: number) => void;
     onOpenAiModal: () => void;
+    onOpenAntigravityHub?: () => void;
+    onOpenUpdateModal?: () => void;
     onOpenImportExport: () => void;
     onToggleDocsBar: () => void;
     onOpenSettings: () => void;
@@ -29,12 +33,18 @@
     onNewTabClick,
     onReorderTabs,
     onOpenAiModal,
+    onOpenAntigravityHub,
+    onOpenUpdateModal,
     onOpenImportExport,
     onToggleDocsBar,
     onOpenSettings,
     onOpenCommandPalette,
     onBeforeClose
   }: Props = $props();
+
+  let pendingAntigravityCount = $derived(
+    antigravityState.pendingTasks.filter((task) => task.status === 'pending').length
+  );
 
   let scrollContainer = $state<HTMLDivElement | null>(null);
   let canScrollLeft = $state(false);
@@ -517,6 +527,35 @@
         </div>
       {/if}
     </div>
+
+    <!-- Antigravity MCP Live Hub Button -->
+    {#if onOpenAntigravityHub}
+      <button
+        type="button"
+        class="action-btn agy-hub-btn"
+        class:agy-online={antigravityState.bridgeInfo?.running}
+        onclick={onOpenAntigravityHub}
+        title={t('titlebar.antigravityTooltip', 'Antigravity MCP Live Bridge & Direct Agent Hub')}
+      >
+        <span class="agy-dot"></span>
+        <span class="btn-label">{t('titlebar.antigravity', 'Antigravity')}</span>
+        {#if pendingAntigravityCount > 0}
+          <span class="tasks-count-badge active-badge">{pendingAntigravityCount}</span>
+        {/if}
+      </button>
+    {/if}
+
+    <!-- Update Available Pill -->
+    {#if updateState.status === 'available'}
+      <button
+        type="button"
+        class="action-btn update-pill-btn"
+        onclick={() => (onOpenUpdateModal ? onOpenUpdateModal() : downloadAndInstallUpdate())}
+        title="Update to DokAI v{updateState.latestVersion}"
+      >
+        <span>⬇ v{updateState.latestVersion}</span>
+      </button>
+    {/if}
 
     <!-- AI Generator Button -->
     <button class="action-btn ai-sparkle-btn" onclick={onOpenAiModal} title={t('titlebar.aiGenerator')}>
@@ -1209,6 +1248,43 @@
     line-height: 1.4;
   }
 
+  .agy-hub-btn {
+    background: rgba(16, 185, 129, 0.08);
+    border-color: rgba(16, 185, 129, 0.3);
+    color: var(--text-primary);
+    font-weight: 600;
+  }
+
+  .agy-hub-btn:hover {
+    background: rgba(16, 185, 129, 0.18);
+    border-color: #10b981;
+  }
+
+  .agy-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #64748b;
+    flex-shrink: 0;
+  }
+
+  .agy-hub-btn.agy-online .agy-dot {
+    background: #10b981;
+    box-shadow: 0 0 8px #10b981;
+  }
+
+  .update-pill-btn {
+    background: rgba(56, 189, 248, 0.16);
+    border-color: rgba(56, 189, 248, 0.45);
+    color: #38bdf8;
+    font-weight: 700;
+  }
+
+  .update-pill-btn:hover {
+    background: #0284c7;
+    color: #ffffff;
+  }
+
   .ai-sparkle-btn {
     background: linear-gradient(135deg, rgba(99, 102, 241, 0.15) 0%, rgba(168, 85, 247, 0.15) 100%);
     border-color: rgba(129, 140, 248, 0.35);
@@ -1264,6 +1340,43 @@
 
   .win-btn.close:hover {
     background: #e11d48;
+    color: #ffffff;
+  }
+
+  .agy-hub-btn {
+    border-color: rgba(168, 85, 247, 0.35);
+    background: rgba(168, 85, 247, 0.1);
+    color: #c084fc;
+  }
+
+  .agy-hub-btn:hover {
+    background: rgba(168, 85, 247, 0.22);
+    border-color: #a855f7;
+    color: #e9d5ff;
+  }
+
+  .agy-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #94a3b8;
+    flex-shrink: 0;
+  }
+
+  .agy-hub-btn.agy-online .agy-dot {
+    background: #10b981;
+    box-shadow: 0 0 8px #10b981;
+  }
+
+  .update-pill-btn {
+    background: rgba(16, 185, 129, 0.15);
+    border-color: rgba(16, 185, 129, 0.45);
+    color: #10b981;
+    font-weight: 700;
+  }
+
+  .update-pill-btn:hover {
+    background: #10b981;
     color: #ffffff;
   }
 

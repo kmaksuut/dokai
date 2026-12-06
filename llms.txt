@@ -1,0 +1,26 @@
+# DokAI
+
+> Local-first technical documentation studio (Tauri v2 + SvelteKit 5 + Rust) with native Antigravity MCP live integration, per-article Living Mind Maps, hardened multi-language code execution, Windows DPAPI secret storage, GitHub auto-updates, and a custom branded Windows installer.
+
+## Core Documentation
+- [README.md](README.md): Overview, features, installation, Antigravity MCP setup, keyboard shortcuts, and build commands.
+- [SECURITY.md](SECURITY.md): Threat model, DOMPurify XSS defense, CSP, Web Worker sandbox, native runner limits, DPAPI vault, MCP bridge auth, and update signing.
+- [AGENTS.md](AGENTS.md): Repository structure, security invariants, version parity rules, and verification commands for AI coding agents.
+- [GEMINI.md](GEMINI.md): Concise Antigravity / Gemini workspace rules.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): System architecture diagrams, Tauri IPC catalog, and state persistence lifecycle.
+- [docs/ANTIGRAVITY_INTEGRATION.md](docs/ANTIGRAVITY_INTEGRATION.md): Connecting Antigravity, Gemini CLI, Claude Code, and Cursor via Streamable HTTP or Stdio MCP.
+
+## AI Agent & MCP Artifacts
+- [mcp-server/README.md](mcp-server/README.md): Standalone zero-dependency Stdio MCP server (`mcp-server/index.mjs`) with live bridge proxy and offline `workspace.json` fallback.
+- [.agents/skills/dokai-studio/SKILL.md](.agents/skills/dokai-studio/SKILL.md): Skill file defining exact JSON schemas for completing DokAI UI Creator, Enhancer, and Auditor tasks via MCP.
+- [server.json](server.json): MCP discovery manifest (`io.github.kmaksuut/dokai-mcp`).
+- [llms-full.txt](llms-full.txt): Consolidated single-file technical reference for LLMs.
+
+## Key Source Modules
+- [src/lib/types.ts](src/lib/types.ts): Core TypeScript data models (`Documentation`, `DocSection`, `DocChangeEvent`, `MindMapCustomNode`, `DocAnalysisReport`).
+- [src/lib/mindmap/mindmapEngine.ts](src/lib/mindmap/mindmapEngine.ts): Per-article Living Mind Map layout engine (`radial`/`tree`), exact timestamp formatters, and AI JSON/Markdown exporters.
+- [src/lib/antigravity/antigravityBridge.svelte.ts](src/lib/antigravity/antigravityBridge.svelte.ts): Reactive Svelte 5 bridge client, MCP mutation bus, and direct task dispatch.
+- [src-tauri/src/bridge.rs](src-tauri/src/bridge.rs): Embedded loopback-only authenticated Streamable HTTP MCP JSON-RPC 2.0 server (12 tools + resources).
+- [src-tauri/src/runner.rs](src-tauri/src/runner.rs): Hardened async native code runner with timeouts, process-tree kill, output caps, RAII temp dirs, and Winget allowlist.
+- [src-tauri/src/vault.rs](src-tauri/src/vault.rs): Windows DPAPI encrypted secret vault and CSPRNG utilities.
+- [scripts/build-release.mjs](scripts/build-release.mjs): Unified release builder generating `DokAI-Setup-0.2.0-x64.exe`, `DokAI-0.2.0-x64-portable.exe`, and `SHA256SUMS.txt`.

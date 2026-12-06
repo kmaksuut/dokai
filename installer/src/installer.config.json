@@ -1,0 +1,8 @@
+{
+  "appName": "DokAI",
+  "appId": "com.kmaksuut.dokai",
+  "appVersion": "0.2.0",
+  "publisher": "kmaksuut",
+  "executableName": "dokai.exe",
+  "requiredBytes": 15728640
+}

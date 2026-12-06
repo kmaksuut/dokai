@@ -1,9 +1,51 @@
+export type ChangeActor = 'user' | 'ai' | 'antigravity' | 'system';
+export type DocChangeActor = ChangeActor;
+
+export type DocChangeType =
+  | 'created'
+  | 'doc_created'
+  | 'section_added'
+  | 'section_edited'
+  | 'section_renamed'
+  | 'section_deleted'
+  | 'section_reordered'
+  | 'ai_enhanced'
+  | 'ai_audited'
+  | 'antigravity_sync'
+  | 'meta_updated';
+
+export interface DocChangeEvent {
+  id: string;
+  timestamp: string; // ISO-8601 UTC timestamp
+  type: DocChangeType;
+  actor: ChangeActor;
+  sectionId?: string;
+  sectionTitle?: string;
+  summary: string;
+  wordDelta?: number;
+  addedHeadings?: string[];
+  addedCodeBlocks?: string[];
+  diffPreview?: string;
+}
+
+export interface MindMapCustomNode {
+  id: string;
+  parentId: string; // 'root' or section.id
+  label: string;
+  note?: string;
+  color?: string;
+  createdAt: string;
+  actor: ChangeActor;
+}
+
 export interface DocSection {
   id: string;
   title: string;
   slug: string;
   content: string;
   order: number;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface Documentation {
@@ -15,9 +57,12 @@ export interface Documentation {
   author?: string;
   icon?: string;
   tags: string[];
+  pinned?: boolean;
   createdAt: string;
   updatedAt: string;
   sections: DocSection[];
+  changeHistory?: DocChangeEvent[];
+  mindMapNotes?: MindMapCustomNode[];
 }
 
 export interface TabItem {
@@ -27,14 +72,14 @@ export interface TabItem {
   isDirty?: boolean;
 }
 
-export type ViewMode = 'split' | 'preview' | 'edit';
+export type ViewMode = 'split' | 'preview' | 'edit' | 'mindmap';
 
-export type DocTemplateType = 
-  | 'api' 
-  | 'guide' 
-  | 'architecture' 
-  | 'sdk' 
-  | 'code_to_doc' 
+export type DocTemplateType =
+  | 'api'
+  | 'guide'
+  | 'architecture'
+  | 'sdk'
+  | 'code_to_doc'
   | 'custom';
 
 export type ThemeMode = 'dark' | 'light' | 'custom';
@@ -55,7 +100,7 @@ export interface CustomThemePalette {
   textSecondary: string;
 }
 
-export type AiProvider = 'gemini' | 'claude' | 'openai' | 'openrouter';
+export type AiProvider = 'antigravity' | 'gemini' | 'claude' | 'openai' | 'openrouter';
 
 export type AiEnhanceMode = 'comprehensive' | 'code' | 'security' | 'architecture' | 'custom';
 
@@ -80,9 +125,11 @@ export interface DocAnalysisReport {
   totalIssues: number;
   issues: DocAnalysisIssue[];
   analyzedAt: string;
+  source?: 'cloud-ai' | 'local-linter' | 'antigravity';
 }
 
 export interface AiSectionEnhanceParams {
+  docId?: string;
   docTitle: string;
   section: DocSection;
   instruction: string;
@@ -90,6 +137,11 @@ export interface AiSectionEnhanceParams {
   provider?: AiProvider;
   selectedModel?: string;
   openrouterModel?: string;
+  antigravityConfig?: {
+    lsAddress?: string;
+    csrfToken?: string;
+    model?: string;
+  };
   onProgress?: (step: string, percentage: number) => void;
 }
 
@@ -99,6 +151,11 @@ export interface AiDocAnalysisParams {
   provider?: AiProvider;
   selectedModel?: string;
   openrouterModel?: string;
+  antigravityConfig?: {
+    lsAddress?: string;
+    csrfToken?: string;
+    model?: string;
+  };
   onProgress?: (step: string, percentage: number) => void;
 }
 
@@ -112,7 +169,10 @@ export interface AppSettings {
   claudeModel?: string;
   openaiModel?: string;
   openrouterModel?: string;
-  apiKey: string; // fallback / legacy
+  antigravityModel?: string;
+  antigravityLsAddress?: string;
+  antigravityCsrfToken?: string;
+  apiKey: string; // legacy fallback
   themeMode: ThemeMode;
   sidebarWidth: number;
   uiLanguage?: string;
@@ -120,4 +180,6 @@ export interface AppSettings {
   appFontFamily?: string;
   customFontName?: string;
   customFontData?: string;
+  autoCheckUpdates?: boolean;
+  codeTimeoutSecs?: number;
 }

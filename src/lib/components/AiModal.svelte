@@ -25,6 +25,13 @@
 
   let { isOpen, apiKey = '', provider = 'gemini', selectedModel, openrouterModel, onClose, onDocCreated }: Props = $props();
 
+  let engineOverride = $state<AiProvider | null>(null);
+  let effectiveProvider = $derived<AiProvider>(engineOverride || provider);
+
+  $effect(() => {
+    if (!isOpen) engineOverride = null;
+  });
+
   let title = $state('');
   let topic = $state('');
   const author = 'AI Created';
@@ -83,9 +90,9 @@
           templateType,
           description: description.trim(),
           sourceCode: sourceCode.trim(),
-          apiKey: (apiKey || '').trim() || undefined,
-          provider,
-          selectedModel,
+          apiKey: effectiveProvider === 'antigravity' ? undefined : (apiKey || '').trim() || undefined,
+          provider: effectiveProvider,
+          selectedModel: effectiveProvider === 'antigravity' ? undefined : selectedModel,
           openrouterModel,
           author: 'AI Created',
           language,
@@ -160,11 +167,22 @@
       <form onsubmit={handleSubmit} class="modal-form">
         <div class="modal-body">
           <div class="active-engine-badge">
-            <span class="engine-dot"></span>
+            <span class="engine-dot" class:agy={effectiveProvider === 'antigravity'}></span>
             <span class="engine-text">
-              Active Engine: <strong>{getProviderLabel(provider)} · {getModelLabel(provider, openrouterModel, selectedModel)}</strong>
+              Active Engine: <strong>{getProviderLabel(effectiveProvider)} · {getModelLabel(effectiveProvider, openrouterModel, effectiveProvider === 'antigravity' ? undefined : selectedModel)}</strong>
             </span>
-            {#if !apiKey}
+            <button
+              type="button"
+              class="engine-switch-btn"
+              disabled={isGenerating}
+              onclick={() => (engineOverride = effectiveProvider === 'antigravity' ? (provider === 'antigravity' ? 'gemini' : provider) : 'antigravity')}
+              title="Switch directly between Antigravity MCP and Cloud AI"
+            >
+              {effectiveProvider === 'antigravity' ? '☁️ Switch to Cloud AI' : '🛸 Use Antigravity MCP'}
+            </button>
+            {#if effectiveProvider === 'antigravity'}
+              <span class="engine-tag agy">Live MCP Bridge</span>
+            {:else if !apiKey}
               <span class="engine-tag offline">Local Template Engine</span>
             {:else}
               <span class="engine-tag live">Live Cloud AI</span>
@@ -258,7 +276,7 @@
 
           <!-- Description -->
           <div class="form-group">
-            <label class="group-label" for="doc-desc-input">{t('aiModal.descLabel', '7. Description / Target Audience (Optional)')}</label>
+            <label class="group-label" for="doc-desc-input">{t('aiModal.descLabel', '6. Description / Target Audience (Optional)')}</label>
             <textarea
               id="doc-desc-input"
               bind:value={description}
@@ -272,7 +290,7 @@
           <!-- Source Code (if Code to Doc) -->
           {#if templateType === 'code_to_doc' || sourceCode.length > 0}
             <div class="form-group">
-              <label class="group-label" for="doc-code-input">{t('aiModal.codeLabel', '8. Source Code / Type Definitions (Optional)')}</label>
+              <label class="group-label" for="doc-code-input">{t('aiModal.codeLabel', '7. Source Code / Type Definitions (Optional)')}</label>
               <textarea
                 id="doc-code-input"
                 bind:value={sourceCode}
@@ -501,6 +519,33 @@
   .engine-tag.offline {
     background: rgba(148, 163, 184, 0.15);
     color: var(--text-secondary);
+  }
+
+  .engine-tag.agy {
+    background: rgba(168, 85, 247, 0.18);
+    color: #c084fc;
+    border: 1px solid rgba(168, 85, 247, 0.35);
+  }
+
+  .engine-dot.agy {
+    background: #a855f7;
+    box-shadow: 0 0 8px #a855f7;
+  }
+
+  .engine-switch-btn {
+    padding: 3px 8px;
+    border-radius: 5px;
+    border: 1px solid rgba(168, 85, 247, 0.4);
+    background: rgba(168, 85, 247, 0.12);
+    color: var(--text-primary);
+    font-size: 10.5px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .engine-switch-btn:hover:not(:disabled) {
+    background: rgba(168, 85, 247, 0.28);
   }
 
   .error-banner {

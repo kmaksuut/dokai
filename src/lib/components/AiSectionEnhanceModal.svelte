@@ -16,6 +16,7 @@
   interface Props {
     isOpen: boolean;
     initialScope?: 'section' | 'document';
+    initialDirective?: string;
     doc: Documentation | null;
     section: DocSection | null;
     apiKey?: string;
@@ -23,13 +24,14 @@
     selectedModel?: string;
     openrouterModel?: string;
     onClose: () => void;
-    onSectionUpdated: (updatedSection: DocSection, targetDocId?: string) => void;
-    onDocEnhanced: (docId: string, updatedSections: DocSection[]) => void;
+    onSectionUpdated: (updatedSection: DocSection, targetDocId?: string, actor?: 'ai' | 'antigravity') => void;
+    onDocEnhanced: (docId: string, updatedSections: DocSection[], actor?: 'ai' | 'antigravity') => void;
   }
 
   let {
     isOpen,
     initialScope = 'section',
+    initialDirective = '',
     doc,
     section,
     apiKey = '',
@@ -47,11 +49,16 @@
   let customInstructions = $state('');
   let errorMessage = $state<string | null>(null);
   let activeModalTaskId = $state<string | null>(null);
+  let engineOverride = $state<AiProvider | null>(null);
+  let effectiveProvider = $derived<AiProvider>(engineOverride || provider);
 
   $effect(() => {
     if (isOpen) {
       scope = initialScope;
       errorMessage = null;
+      if (initialDirective) directive = initialDirective;
+    } else {
+      engineOverride = null;
     }
   });
 
@@ -135,12 +142,13 @@
       try {
         const updatedSection = await enhanceSectionWithAi(
           {
+            docId: targetDocId,
             docTitle: targetDocTitle,
             section: targetSection,
             instruction: directive.trim(),
-            apiKey: (apiKey || '').trim() || undefined,
-            provider,
-            selectedModel,
+            apiKey: effectiveProvider === 'antigravity' ? undefined : (apiKey || '').trim() || undefined,
+            provider: effectiveProvider,
+            selectedModel: effectiveProvider === 'antigravity' ? undefined : selectedModel,
             openrouterModel,
             onProgress: (step, pct) => {
               updateAiTaskProgress(step, pct, taskId);
@@ -150,7 +158,7 @@
         );
 
         completeAiTask(taskId, `Section "${updatedSection.title}" enhanced.`);
-        onSectionUpdated(updatedSection, targetDocId);
+        onSectionUpdated(updatedSection, targetDocId, effectiveProvider === 'antigravity' ? 'antigravity' : 'ai');
         if (activeModalTaskId === taskId) {
           activeModalTaskId = null;
           onClose();
@@ -181,9 +189,9 @@
             doc: targetDocSnapshot,
             mode: docMode,
             customInstructions: customInstructions.trim(),
-            apiKey: (apiKey || '').trim() || undefined,
-            provider,
-            selectedModel,
+            apiKey: effectiveProvider === 'antigravity' ? undefined : (apiKey || '').trim() || undefined,
+            provider: effectiveProvider,
+            selectedModel: effectiveProvider === 'antigravity' ? undefined : selectedModel,
             openrouterModel,
             onProgress: (step, pct) => {
               updateAiTaskProgress(step, pct, taskId);
@@ -193,7 +201,7 @@
         );
 
         completeAiTask(taskId, `All ${updatedSections.length} sections of "${targetDocSnapshot.title}" revised.`);
-        onDocEnhanced(targetDocSnapshot.id, updatedSections);
+        onDocEnhanced(targetDocSnapshot.id, updatedSections, effectiveProvider === 'antigravity' ? 'antigravity' : 'ai');
         if (activeModalTaskId === taskId) {
           activeModalTaskId = null;
           onClose();
@@ -271,13 +279,23 @@
 
       <form onsubmit={handleSubmit} class="modal-form">
         <div class="modal-body">
-          <!-- Active Engine Badge -->
+          <!-- Active Engine Badge with direct Antigravity switch -->
           <div class="active-engine-badge">
-            <span class="engine-dot"></span>
+            <span class="engine-dot" class:agy={effectiveProvider === 'antigravity'}></span>
             <span class="engine-text">
-              Active Engine: <strong>{getProviderLabel(provider)} · {getModelLabel(provider, openrouterModel, selectedModel)}</strong>
+              Active Engine: <strong>{getProviderLabel(effectiveProvider)} · {getModelLabel(effectiveProvider, openrouterModel, effectiveProvider === 'antigravity' ? undefined : selectedModel)}</strong>
             </span>
-            {#if !apiKey}
+            <button
+              type="button"
+              class="engine-switch-btn"
+              disabled={isEnhancing}
+              onclick={() => (engineOverride = effectiveProvider === 'antigravity' ? (provider === 'antigravity' ? 'gemini' : provider) : 'antigravity')}
+            >
+              {effectiveProvider === 'antigravity' ? '☁️ Switch to Cloud AI' : '🛸 Use Antigravity MCP'}
+            </button>
+            {#if effectiveProvider === 'antigravity'}
+              <span class="engine-tag agy">Live MCP Bridge</span>
+            {:else if !apiKey}
               <span class="engine-tag offline">Local Engine</span>
             {:else}
               <span class="engine-tag live">Live Cloud AI</span>
@@ -623,6 +641,33 @@
   .engine-tag.offline {
     background: rgba(245, 158, 11, 0.15);
     color: #f59e0b;
+  }
+
+  .engine-tag.agy {
+    background: rgba(168, 85, 247, 0.18);
+    color: #c084fc;
+    border: 1px solid rgba(168, 85, 247, 0.35);
+  }
+
+  .engine-dot.agy {
+    background: #a855f7;
+    box-shadow: 0 0 8px #a855f7;
+  }
+
+  .engine-switch-btn {
+    padding: 3px 8px;
+    border-radius: 5px;
+    border: 1px solid rgba(168, 85, 247, 0.4);
+    background: rgba(168, 85, 247, 0.12);
+    color: var(--text-primary);
+    font-size: 10.5px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .engine-switch-btn:hover:not(:disabled) {
+    background: rgba(168, 85, 247, 0.28);
   }
 
   .context-banner {

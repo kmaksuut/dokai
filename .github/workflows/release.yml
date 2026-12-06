@@ -1,0 +1,129 @@
+name: Release DokAI (Custom Installer + Portable EXE + Auto-Updater)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    name: Build & Publish Windows Release (x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust Cargo cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            src-tauri -> target
+            installer/src-tauri -> target
+
+      - name: Install dependencies
+        run: |
+          bun install --frozen-lockfile
+          cd installer
+          bun install
+
+      - name: Typecheck & Rust Tests Gate
+        run: |
+          bun run check
+          cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build Tauri Release Binary & Signed Updater Artifacts
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        shell: pwsh
+        run: |
+          if ($env:TAURI_SIGNING_PRIVATE_KEY) {
+            Write-Host "Building signed Tauri bundle with updater artifacts..."
+            bun run tauri build
+          } else {
+            Write-Host "No TAURI_SIGNING_PRIVATE_KEY configured; building standalone binary without updater sig..."
+            bun run tauri build --no-bundle
+          }
+
+      - name: Build Portable EXE & Custom Branded SFX Installer
+        env:
+          TCI_SFX_SIGNING_KEY: ${{ secrets.TCI_SFX_SIGNING_KEY }}
+        shell: pwsh
+        run: |
+          node scripts/build-release.mjs --skip-app
+
+      - name: Stage Signed Tauri Updater Artifacts (latest.json + .sig)
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json | ConvertFrom-Json).version
+          $tag = "v$version"
+          $repo = "${{ github.repository }}"
+
+          # Copy any Tauri updater bundle (.exe / .msi + .sig) into dist/
+          $nsisDir = "src-tauri/target/release/bundle/nsis"
+          if (Test-Path $nsisDir) {
+            $sigFile = Get-ChildItem $nsisDir -Filter "*.sig" | Select-Object -First 1
+            if ($sigFile) {
+              $binFile = $sigFile.FullName -replace '\.sig$', ''
+              if (Test-Path $binFile) {
+                $updaterAssetName = "DokAI-$version-x64-updater.exe"
+                Copy-Item $binFile "dist/$updaterAssetName" -Force
+                Copy-Item $sigFile.FullName "dist/$updaterAssetName.sig" -Force
+                $signature = (Get-Content $sigFile.FullName -Raw).Trim()
+
+                $latest = @{
+                  version = $version
+                  notes = "DokAI v$version — see full release notes on GitHub Releases."
+                  pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+                  platforms = @{
+                    "windows-x86_64" = @{
+                      signature = $signature
+                      url = "https://github.com/$repo/releases/download/$tag/$updaterAssetName"
+                    }
+                  }
+                }
+                $latest | ConvertTo-Json -Depth 5 | Set-Content -Path "dist/latest.json" -Encoding UTF8
+                Write-Host "Generated dist/latest.json for Tauri auto-updater."
+              }
+            }
+          }
+
+          # Refresh SHA256SUMS.txt to cover every final artifact
+          $files = Get-ChildItem dist -File | Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | Sort-Object Name
+          $lines = foreach ($f in $files) {
+            $h = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$h  $($f.Name)"
+          }
+          $lines | Set-Content -Path "dist/SHA256SUMS.txt" -Encoding UTF8
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          draft: false
+          prerelease: false
+          files: |
+            dist/DokAI-Setup-*-x64.exe
+            dist/DokAI-*-x64-portable.exe
+            dist/DokAI-*-x64-updater.exe
+            dist/DokAI-*-x64-updater.exe.sig
+            dist/latest.json
+            dist/SHA256SUMS.txt

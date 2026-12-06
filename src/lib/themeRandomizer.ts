@@ -90,6 +90,7 @@ export function applyThemePalette(palette: CustomThemePalette | null, mode: 'dar
     root.style.setProperty('--editor-bg', palette.editorBg);
     root.style.setProperty('--preview-bg', palette.previewBg);
     root.style.setProperty('--border-color', palette.borderColor);
+    root.style.setProperty('--bg-hover', palette.primarySubtle);
     root.style.setProperty('--text-primary', palette.textPrimary);
     root.style.setProperty('--text-secondary', palette.textSecondary);
     root.style.setProperty('--accent-color', palette.primary);
@@ -108,6 +109,7 @@ export function applyThemePalette(palette: CustomThemePalette | null, mode: 'dar
     root.style.removeProperty('--editor-bg');
     root.style.removeProperty('--preview-bg');
     root.style.removeProperty('--border-color');
+    root.style.removeProperty('--bg-hover');
     root.style.removeProperty('--text-primary');
     root.style.removeProperty('--text-secondary');
     root.style.removeProperty('--accent-color');

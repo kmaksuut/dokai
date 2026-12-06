@@ -1,51 +1,105 @@
 <script lang="ts">
   import { marked } from 'marked';
-  import type { DocSection, ViewMode } from '../types';
+  import type { DocSection, Documentation, MindMapCustomNode, ViewMode } from '../types';
   import {
     executeCode,
+    cancelCodeExecution,
     isLanguageRunnable,
     triggerToolchainInstall,
     type CodeRunOutput
   } from '../codeRunner';
   import { highlightCodeElement } from '../highlighter';
   import { sanitizeSectionMarkdown } from '../aiGenerator';
+  import { escapeHtml, sanitizeRenderedHtml } from '../security/sanitize';
+  import { slugifyHeading } from '../markdownUtils';
   import { t } from '../i18n/index.svelte';
+  import MindMapView from './MindMapView.svelte';
 
   interface Props {
+    doc?: Documentation | null;
     section: DocSection | null;
     allSections?: DocSection[];
     docTitle: string;
     docAuthor?: string;
+    viewMode?: ViewMode;
+    codeTimeoutSecs?: number;
+    onViewModeChange?: (mode: ViewMode) => void;
     onUpdateContent: (content: string) => void;
     onSelectSection?: (secId: string) => void;
+    onAddSection?: (title?: string) => void;
+    onAddMindMapNode?: (node: Omit<MindMapCustomNode, 'id' | 'createdAt'>) => void;
+    onDeleteMindMapNote?: (noteId: string) => void;
     onToggleSidebar: () => void;
     isSidebarOpen: boolean;
-    onOpenAiEnhance?: () => void;
+    onOpenAiEnhance?: (prefillDirective?: string) => void;
     onOpenDocAnalysis?: () => void;
+    onOpenAntigravityHub?: () => void;
   }
 
   let {
+    doc = null,
     section,
     allSections = [],
     docTitle,
     docAuthor = '',
+    viewMode = $bindable<ViewMode>('split'),
+    codeTimeoutSecs = 15,
+    onViewModeChange,
     onUpdateContent,
     onSelectSection,
+    onAddSection,
+    onAddMindMapNode,
+    onDeleteMindMapNote,
     onToggleSidebar,
     isSidebarOpen,
     onOpenAiEnhance,
-    onOpenDocAnalysis
+    onOpenDocAnalysis,
+    onOpenAntigravityHub
   }: Props = $props();
 
-  let viewMode = $state<ViewMode>('split');
   let editorTextarea = $state<HTMLTextAreaElement | null>(null);
+  let previewPaneEl = $state<HTMLDivElement | null>(null);
   let previewContainer = $state<HTMLDivElement | null>(null);
   let copyFeedback = $state<string | null>(null);
+  let scrollSyncEnabled = $state<boolean>(true);
+  let isSyncingScroll = false;
+
+  function setViewMode(mode: ViewMode) {
+    viewMode = mode;
+    onViewModeChange?.(mode);
+  }
+
+  function handleEditorScrollSync() {
+    if (showAutocomplete && editorTextarea && autocompleteTriggerPos !== null) {
+      calculateAutocompletePosition(editorTextarea, autocompleteTriggerPos);
+    }
+    if (!scrollSyncEnabled || viewMode !== 'split' || !editorTextarea || !previewPaneEl || isSyncingScroll) return;
+    isSyncingScroll = true;
+    const maxEditor = Math.max(1, editorTextarea.scrollHeight - editorTextarea.clientHeight);
+    const ratio = editorTextarea.scrollTop / maxEditor;
+    previewPaneEl.scrollTop = ratio * Math.max(0, previewPaneEl.scrollHeight - previewPaneEl.clientHeight);
+    requestAnimationFrame(() => {
+      isSyncingScroll = false;
+    });
+  }
 
   // In-Section Find & Replace State
   let showFindBar = $state(false);
   let findQuery = $state('');
   let replaceQuery = $state('');
+
+  let findMatchCount = $derived.by(() => {
+    const q = findQuery.trim().toLowerCase();
+    if (!q || !section?.content) return 0;
+    const text = section.content.toLowerCase();
+    let count = 0;
+    let pos = 0;
+    while ((pos = text.indexOf(q, pos)) !== -1) {
+      count++;
+      pos += q.length;
+    }
+    return count;
+  });
 
   let currentSectionIndex = $derived(
     section && allSections.length > 0 ? allSections.findIndex(s => s.id === section.id) : -1
@@ -119,10 +173,6 @@
     { tag: 'article', label: '<article>', desc: 'Self-Contained Composition', template: '<article>\n  $1\n</article>', cursorOffset: 11 },
     { tag: 'header', label: '<header>', desc: 'Document / Section Header', template: '<header>\n  $1\n</header>', cursorOffset: 10 },
     { tag: 'footer', label: '<footer>', desc: 'Document / Section Footer', template: '<footer>\n  $1\n</footer>', cursorOffset: 10 },
-    { tag: 'button', label: '<button>', desc: 'Clickable Action Button', template: '<button type="button">$1</button>', cursorOffset: 22 },
-    { tag: 'video', label: '<video>', desc: 'Embedded Video Player', template: '<video src="$1" controls></video>', cursorOffset: 12 },
-    { tag: 'audio', label: '<audio>', desc: 'Embedded Audio Player', template: '<audio src="$1" controls></audio>', cursorOffset: 12 },
-    { tag: 'iframe', label: '<iframe>', desc: 'Embedded Web Frame', template: '<iframe src="$1" width="100%" height="400"></iframe>', cursorOffset: 13 },
     { tag: 'figure', label: '<figure>', desc: 'Figure with Caption', template: '<figure>\n  <img src="$1" alt="Figure" />\n  <figcaption>Caption</figcaption>\n</figure>', cursorOffset: 21 },
     { tag: 'h1', label: '<h1>', desc: 'Level 1 Heading', template: '<h1>$1</h1>', cursorOffset: 4 },
     { tag: 'h2', label: '<h2>', desc: 'Level 2 Heading', template: '<h2>$1</h2>', cursorOffset: 4 },
@@ -166,23 +216,17 @@
   };
   marked.use({ renderer: linkRenderer });
 
-  // Render Markdown to HTML with GitHub alerts & safe external links
+  // Render Markdown to HTML with GitHub alerts, safe external links, and strict DOMPurify XSS sanitization
   let renderedHtml = $derived.by(() => {
     if (!section?.content) return '<p class="text-muted">This section is currently empty.</p>';
 
     try {
       let html = marked.parse(section.content) as string;
 
-      // Force all <a> tags to target="_blank" rel="noopener noreferrer"
-      html = html.replace(/<a\s+(?:[^>]*?\s+)?href="([^"]*)"([^>]*)>/gi, (match, href, rest) => {
-        let cleaned = rest.replace(/target="[^"]*"/gi, '').replace(/rel="[^"]*"/gi, '').trim();
-        return `<a href="${href}" target="_blank" rel="noopener noreferrer"${cleaned ? ' ' + cleaned : ''}>`;
-      });
-
       html = html.replace(
         /<blockquote>\s*<p>\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(?:<br\s*\/?>)?([\s\S]*?)<\/blockquote>/gi,
-        (match, type, innerContent) => {
-          const lower = type.toLowerCase();
+        (_match, type, innerContent) => {
+          const lower = String(type).toLowerCase();
           const titles: Record<string, string> = {
             note: 'NOTE',
             tip: 'TIP',
@@ -195,14 +239,14 @@
             : `<p>${innerContent.trim()}`;
           return `<div class="dokai-callout callout-${lower}">
             <div class="callout-header">
-              <span class="callout-title">${titles[lower] || type}</span>
+              <span class="callout-title">${titles[lower] || escapeHtml(type)}</span>
             </div>
             <div class="callout-body">${cleanBody}</div>
           </div>`;
         }
       );
 
-      return html;
+      return sanitizeRenderedHtml(html);
     } catch (e) {
       console.error('Markdown render error:', e);
       return `<p class="error-msg">Error rendering Markdown preview.</p>`;
@@ -211,23 +255,21 @@
 
   // Global Syntax Highlighter, Copy buttons & Multi-Language "Run Code" execution integration
   $effect(() => {
-    if (renderedHtml && previewContainer) {
+    if (renderedHtml && previewContainer && viewMode !== 'mindmap') {
       setTimeout(() => {
         if (!previewContainer) return;
 
-        // Auto-anchor headers for TOC links
+        // Auto-anchor headers with Unicode-safe deduplicated slugs matching Sidebar TOC & Mind Map
         const headings = previewContainer.querySelectorAll('h1, h2, h3, h4, h5, h6');
+        const usedSlugs = new Map<string, number>();
         headings.forEach((h) => {
-          if (!h.id) {
-            const slug = (h.textContent || '')
-              .toLowerCase()
-              .replace(/[^\w\s-]/g, '')
-              .replace(/\s+/g, '-');
-            h.id = slug;
-          }
+          const base = slugifyHeading(h.textContent || '');
+          const count = usedSlugs.get(base) || 0;
+          usedSlugs.set(base, count + 1);
+          h.id = count === 0 ? base : `${base}-${count + 1}`;
         });
 
-        // Global syntax highlighting & Code Runner Bar
+        // Global syntax highlighting & Enhanced Code Runner Bar (Run / Stop / Stdin / Copy / Fix with AI)
         const codeBlocks = previewContainer.querySelectorAll('pre code');
         codeBlocks.forEach((block, index) => {
           if (!block.classList.contains('hljs-done')) {
@@ -241,56 +283,110 @@
             if (!pre.querySelector('.code-actions-header')) {
               pre.style.position = 'relative';
               const blockId = `code-block-${index}`;
+              let activeRunId: string | null = null;
+              let stdinValue = '';
 
-              // Create Action Bar Header for pre block
               const headerBar = document.createElement('div');
               headerBar.className = 'code-actions-header';
 
-              // Language Tag
               const langTag = document.createElement('span');
               langTag.className = 'code-lang-tag';
               langTag.textContent = detectedLang.toUpperCase();
               headerBar.appendChild(langTag);
 
-              // Buttons container
               const btnsWrap = document.createElement('div');
               btnsWrap.className = 'code-header-btns';
 
-              // "Run Code" button for all runnable languages (built-in + on-demand compilers)
               if (isLanguageRunnable(detectedLang)) {
+                // Collapsible Stdin input toggle
+                const stdinBtn = document.createElement('button');
+                stdinBtn.type = 'button';
+                stdinBtn.className = 'code-stdin-btn';
+                stdinBtn.title = 'Toggle Stdin Input';
+                stdinBtn.textContent = t('editor.stdinToggle', 'Stdin');
+
+                let stdinBox: HTMLDivElement | null = null;
+                stdinBtn.onclick = () => {
+                  if (stdinBox) {
+                    stdinBox.remove();
+                    stdinBox = null;
+                    stdinBtn.classList.remove('active');
+                    return;
+                  }
+                  stdinBtn.classList.add('active');
+                  stdinBox = document.createElement('div');
+                  stdinBox.className = 'code-stdin-drawer';
+                  const ta = document.createElement('textarea');
+                  ta.className = 'code-stdin-input';
+                  ta.rows = 2;
+                  ta.placeholder = 'Optional stdin passed to program...';
+                  ta.value = stdinValue;
+                  ta.oninput = () => {
+                    stdinValue = ta.value;
+                  };
+                  stdinBox.appendChild(ta);
+                  headerBar.insertAdjacentElement('afterend', stdinBox);
+                };
+                btnsWrap.appendChild(stdinBtn);
+
+                // Stop button (visible while running)
+                const stopBtn = document.createElement('button');
+                stopBtn.type = 'button';
+                stopBtn.className = 'code-stop-btn';
+                stopBtn.style.display = 'none';
+                stopBtn.textContent = `⏹ ${t('editor.stopCode', 'Stop')}`;
+                stopBtn.onclick = async () => {
+                  if (activeRunId) {
+                    await cancelCodeExecution(activeRunId);
+                  }
+                };
+                btnsWrap.appendChild(stopBtn);
+
+                // Run Code button
                 const runBtn = document.createElement('button');
+                runBtn.type = 'button';
                 runBtn.className = 'code-run-btn';
-                runBtn.title = `Execute ${detectedLang.toUpperCase()} Code`;
+                runBtn.title = `Execute ${detectedLang.toUpperCase()} Code (timeout: ${codeTimeoutSecs}s)`;
                 runBtn.innerHTML = `<svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg><span>${t('editor.runCode', 'Run Code')}</span>`;
                 runBtn.onclick = async () => {
                   const codeText = block.textContent || '';
+                  activeRunId = `run-${Date.now()}-${index}`;
+                  runningBlockIds[blockId] = true;
                   runBtn.disabled = true;
+                  stopBtn.style.display = 'inline-flex';
                   runBtn.innerHTML = `<span class="run-spinner"></span><span>${t('editor.running', 'Running...')}</span>`;
 
                   try {
-                    const result = await executeCode(codeText, detectedLang);
+                    const result = await executeCode(codeText, detectedLang, {
+                      stdin: stdinValue || undefined,
+                      timeoutSecs: codeTimeoutSecs,
+                      runId: activeRunId
+                    });
                     codeOutputs[blockId] = result;
-                    renderOutputConsole(pre, blockId, result);
+                    renderOutputConsole(pre, blockId, result, codeText, detectedLang);
                   } catch (err: any) {
                     const errorResult: CodeRunOutput = {
                       success: false,
                       stdout: '',
-                      stderr: err.message || 'Execution error',
+                      stderr: err?.message || 'Execution error',
                       exitCode: 1,
                       source: 'local-native'
                     };
                     codeOutputs[blockId] = errorResult;
-                    renderOutputConsole(pre, blockId, errorResult);
+                    renderOutputConsole(pre, blockId, errorResult, codeText, detectedLang);
                   } finally {
+                    activeRunId = null;
+                    runningBlockIds[blockId] = false;
                     runBtn.disabled = false;
+                    stopBtn.style.display = 'none';
                     runBtn.innerHTML = `<svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg><span>${t('editor.runCode', 'Run Code')}</span>`;
                   }
                 };
                 btnsWrap.appendChild(runBtn);
               }
 
-              // "Copy Code" button
               const copyBtn = document.createElement('button');
+              copyBtn.type = 'button';
               copyBtn.className = 'code-copy-btn';
               copyBtn.title = t('editor.copyCode', 'Copy Code');
               copyBtn.innerHTML = `<svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="2" fill="none"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>`;
@@ -308,12 +404,18 @@
             }
           }
         });
-      }, 40);
+      }, 35);
     }
   });
 
-  // Render Terminal Console Output Card under pre code (with Missing Toolchain Installer support)
-  function renderOutputConsole(preEl: HTMLElement, blockId: string, output: CodeRunOutput) {
+  // Render Terminal Console Output Card under pre code (with Copy Output, Fix with AI/Antigravity & Missing Toolchain Installer)
+  function renderOutputConsole(
+    preEl: HTMLElement,
+    blockId: string,
+    output: CodeRunOutput,
+    sourceCode: string,
+    lang: string
+  ) {
     let existingConsole = preEl.parentElement?.querySelector(`.code-console-${blockId}`);
     if (!existingConsole) {
       existingConsole = document.createElement('div');
@@ -324,65 +426,92 @@
     const durationText = output.executionTimeMs != null ? `${output.executionTimeMs}ms` : '';
     const statusText = output.missingToolchain
       ? t('runner.toolchainSetupRequired', 'Toolchain Setup Required')
-      : output.success
-        ? t('runner.success', 'Success')
-        : `${t('runner.exitCode', 'Exit Code')}: ${output.exitCode ?? 1}`;
+      : output.timedOut
+        ? 'Timed Out (124)'
+        : output.success
+          ? t('runner.success', 'Success')
+          : `${t('runner.exitCode', 'Exit Code')}: ${output.exitCode ?? 1}`;
     const sourceLabel =
-      output.source === 'local-native'
+      output.runtimeUsed ||
+      (output.source === 'local-native'
         ? t('runner.localNative', 'Local Native')
         : output.source === 'rust-playground'
           ? t('runner.rustPlayground', 'Rust Playground Sandbox')
-          : t('runner.jsSandbox', 'JS Sandbox');
+          : t('runner.jsSandbox', 'Isolated Worker Sandbox'));
 
-    const copyCmdLabel = t('runner.copyCmd', '📋 Copy Command');
-    const copiedLabel = t('runner.copied', '✓ Copied!');
-    const installWingetLabel = t('runner.installWinget', '⚡ Install via Winget');
-    const launchingLabel = t('runner.launching', '⏳ Launching Terminal...');
-    const launchedLabel = t('runner.launched', '✓ Installation Terminal Launched');
-    const manualRunHintLabel = t('runner.manualRunHint', '⚠️ Please copy command and run in terminal');
+    const copyCmdLabel = t('runner.copyCmd', 'Copy Command');
+    const copyOutLabel = t('runner.copyOutput', 'Copy Output');
+    const copiedLabel = t('runner.copied', 'Copied ✓');
+    const installWingetLabel = t('runner.installWinget', 'Install via Winget');
+    const launchingLabel = t('runner.launching', 'Launching Terminal...');
+    const launchedLabel = t('runner.launched', 'Installation Terminal Launched');
+    const manualRunHintLabel = t('runner.manualRunHint', 'Please copy command and run in terminal');
 
     const toolchainSetupHtml = output.missingToolchain
       ? `
       <div class="toolchain-setup-box">
         <div class="toolchain-setup-info">
-          <strong>📦 ${escapeHtml(output.toolchainName || 'Compiler / Runtime')} ${t('runner.setupRequired', 'Setup Required')}</strong>
-          <span>${t('runner.setupDesc', 'Please install the required compiler or runtime for this language on your system.')}</span>
+          <strong>📦 ${escapeHtml(output.toolchainName || 'Compiler / Runtime')} ${escapeHtml(t('runner.setupRequired', 'Setup Required'))}</strong>
+          <span>${escapeHtml(t('runner.setupDesc', 'Install the required verified compiler or runtime for this language.'))}</span>
         </div>
         <div class="toolchain-setup-actions">
           ${
             output.installCommand
-              ? `<button type="button" class="toolchain-copy-cmd-btn" title="Copy Install Command">${copyCmdLabel}</button>`
+              ? `<button type="button" class="toolchain-copy-cmd-btn">${escapeHtml(copyCmdLabel)}</button>`
               : ''
           }
           ${
             output.wingetId
-              ? `<button type="button" class="toolchain-install-btn" title="Launch Winget Installer">${installWingetLabel} (${escapeHtml(output.wingetId)})</button>`
+              ? `<button type="button" class="toolchain-install-btn">⚡ ${escapeHtml(installWingetLabel)} (${escapeHtml(output.wingetId)})</button>`
               : ''
           }
         </div>
       </div>`
       : '';
 
+    const canAiFix = !output.success && !output.missingToolchain && Boolean(onOpenAiEnhance);
+
     existingConsole.innerHTML = `
       <div class="console-header ${output.success ? 'success' : 'error'}">
         <div class="console-header-left">
-          <span class="console-badge ${output.success ? 'badge-ok' : 'badge-err'}">${statusText}</span>
-          <span class="console-source">${sourceLabel} ${durationText ? `• ${durationText}` : ''}</span>
+          <span class="console-badge ${output.success ? 'badge-ok' : output.missingToolchain ? 'badge-warn' : 'badge-err'}">${escapeHtml(statusText)}</span>
+          <span class="console-source">${escapeHtml(sourceLabel)} ${durationText ? `• ${escapeHtml(durationText)}` : ''}${output.truncated ? ' • truncated' : ''}</span>
         </div>
-        <button type="button" class="console-close-btn" title="Close Console">✕</button>
+        <div class="console-header-right">
+          ${canAiFix ? `<button type="button" class="console-ai-fix-btn">✨ ${escapeHtml(t('editor.fixWithAi', 'Fix with AI'))}</button>` : ''}
+          <button type="button" class="console-copy-out-btn">${escapeHtml(copyOutLabel)}</button>
+          <button type="button" class="console-close-btn" title="Close Console">✕</button>
+        </div>
       </div>
       <div class="console-body">
         ${output.stdout ? `<pre class="console-stdout">${escapeHtml(output.stdout)}</pre>` : ''}
         ${output.stderr ? `<pre class="console-stderr">${escapeHtml(output.stderr)}</pre>` : ''}
-        ${!output.stdout && !output.stderr ? `<span class="console-empty">${t('runner.noOutput', 'Program finished with no terminal output.')}</span>` : ''}
+        ${!output.stdout && !output.stderr ? `<span class="console-empty">${escapeHtml(t('runner.noOutput', 'Program finished with no terminal output.'))}</span>` : ''}
         ${toolchainSetupHtml}
       </div>
     `;
 
-    const closeBtn = existingConsole.querySelector('.console-close-btn');
-    if (closeBtn) {
-      closeBtn.addEventListener('click', () => {
-        existingConsole?.remove();
+    existingConsole.querySelector('.console-close-btn')?.addEventListener('click', () => {
+      existingConsole?.remove();
+    });
+
+    const copyOutBtn = existingConsole.querySelector('.console-copy-out-btn');
+    if (copyOutBtn) {
+      copyOutBtn.addEventListener('click', () => {
+        const combined = [output.stdout, output.stderr].filter(Boolean).join('\n');
+        navigator.clipboard.writeText(combined);
+        copyOutBtn.textContent = copiedLabel;
+        setTimeout(() => {
+          copyOutBtn.textContent = copyOutLabel;
+        }, 1800);
+      });
+    }
+
+    const aiFixBtn = existingConsole.querySelector('.console-ai-fix-btn');
+    if (aiFixBtn && onOpenAiEnhance) {
+      aiFixBtn.addEventListener('click', () => {
+        const directive = `Fix this failing ${lang.toUpperCase()} code snippet in the section so it compiles and executes cleanly without errors.\n\nError output:\n${output.stderr.slice(0, 800)}\n\nFailing snippet:\n\`\`\`${lang}\n${sourceCode.slice(0, 1200)}\n\`\`\``;
+        onOpenAiEnhance(directive);
       });
     }
 
@@ -402,18 +531,9 @@
       installBtn.addEventListener('click', async () => {
         installBtn.textContent = launchingLabel;
         const launched = await triggerToolchainInstall(output.wingetId!);
-        installBtn.textContent = launched
-          ? launchedLabel
-          : manualRunHintLabel;
+        installBtn.textContent = launched ? launchedLabel : manualRunHintLabel;
       });
     }
-  }
-
-  function escapeHtml(str: string): string {
-    return str
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;');
   }
 
   // Helper to accurately locate caret pixel coordinates in textarea
@@ -748,7 +868,7 @@
     </div>
 
     <!-- Formatting Tools -->
-    {#if viewMode !== 'preview'}
+    {#if viewMode === 'edit' || viewMode === 'split'}
       <div class="format-tools">
         <button class="fmt-btn" onclick={() => insertFormat('## ', '', 'Heading')} title={t('toolbar.h2Subheading', 'H2 Subheading')}>
           H2
@@ -807,11 +927,23 @@
         <span class="saved-indicator">{copyFeedback}</span>
       {/if}
 
+      {#if viewMode === 'split'}
+        <button
+          type="button"
+          class="sync-scroll-btn"
+          class:active={scrollSyncEnabled}
+          onclick={() => (scrollSyncEnabled = !scrollSyncEnabled)}
+          title={t('toolbar.scrollSync', 'Sync Editor & Preview Scroll')}
+        >
+          ⇅
+        </button>
+      {/if}
+
       <div class="view-mode-toggle">
         <button
           class="mode-btn"
           class:active={viewMode === 'edit'}
-          onclick={() => (viewMode = 'edit')}
+          onclick={() => setViewMode('edit')}
           title={t('toolbar.editorOnly', 'Editor Only')}
         >
           {t('toolbar.editor', 'Editor')}
@@ -819,7 +951,7 @@
         <button
           class="mode-btn"
           class:active={viewMode === 'split'}
-          onclick={() => (viewMode = 'split')}
+          onclick={() => setViewMode('split')}
           title={t('toolbar.splitView', 'Dual Split View')}
         >
           {t('toolbar.split', 'Split')}
@@ -827,16 +959,24 @@
         <button
           class="mode-btn"
           class:active={viewMode === 'preview'}
-          onclick={() => (viewMode = 'preview')}
+          onclick={() => setViewMode('preview')}
           title={t('toolbar.previewOnly', 'Live Preview Only')}
         >
           {t('toolbar.preview', 'Preview')}
+        </button>
+        <button
+          class="mode-btn mode-mindmap"
+          class:active={viewMode === 'mindmap'}
+          onclick={() => setViewMode('mindmap')}
+          title={t('toolbar.mindMapView', 'Interactive Living Mind Map (Ctrl+M)')}
+        >
+          🧠 {t('toolbar.mindMap', 'Mind Map')}
         </button>
       </div>
     </div>
   </div>
 
-  {#if showFindBar && viewMode !== 'preview'}
+  {#if showFindBar && (viewMode === 'edit' || viewMode === 'split')}
     <div class="find-replace-bar">
       <input
         type="text"
@@ -845,6 +985,9 @@
         class="find-input"
         onkeydown={(e) => e.key === 'Enter' && handleFindNext()}
       />
+      {#if findQuery.trim()}
+        <span class="find-count-pill">{findMatchCount} match{findMatchCount === 1 ? '' : 'es'}</span>
+      {/if}
       <input
         type="text"
         bind:value={replaceQuery}
@@ -861,7 +1004,24 @@
 
   <!-- Workspace Panels -->
   <div class="workspace-panels" class:single={viewMode !== 'split'}>
-    {#if section}
+    {#if viewMode === 'mindmap' && doc}
+      <MindMapView
+        {doc}
+        activeSectionId={section?.id || ''}
+        onSelectSection={(secId: string, switchToEditor = false) => {
+          onSelectSection?.(secId);
+          if (switchToEditor) setViewMode('split');
+        }}
+        onAddSection={(title?: string) => onAddSection?.(title)}
+        onAddMindMapNote={(note) => onAddMindMapNode?.(note)}
+        onDeleteMindMapNote={(noteId: string) => onDeleteMindMapNote?.(noteId)}
+        onEnhanceSection={(secId: string) => {
+          onSelectSection?.(secId);
+          onOpenAiEnhance?.();
+        }}
+        onOpenAntigravityHub={() => onOpenAntigravityHub?.()}
+      />
+    {:else if section}
       {#if viewMode === 'split' || viewMode === 'edit'}
         <div class="editor-pane">
           <textarea
@@ -869,11 +1029,7 @@
             value={section.content}
             oninput={handleTextareaInput}
             onkeydown={handleEditorKeyDown}
-            onscroll={() => {
-              if (showAutocomplete && editorTextarea && autocompleteTriggerPos !== null) {
-                calculateAutocompletePosition(editorTextarea, autocompleteTriggerPos);
-              }
-            }}
+            onscroll={handleEditorScrollSync}
             placeholder={t('editor.textareaPlaceholder', "Type your technical documentation in Markdown here... (Type '<' or start typing an HTML tag)")}
             class="markdown-textarea"
             spellcheck="false"
@@ -916,7 +1072,7 @@
       {/if}
 
       {#if viewMode === 'split' || viewMode === 'preview'}
-        <div class="preview-pane">
+        <div class="preview-pane" bind:this={previewPaneEl}>
           <div class="markdown-body" bind:this={previewContainer}>
             {@html renderedHtml}
           </div>
@@ -978,7 +1134,7 @@
         <button
           type="button"
           class="status-action-btn status-enhance"
-          onclick={onOpenAiEnhance}
+          onclick={() => onOpenAiEnhance?.()}
           title={t('editor.enhanceTooltip', 'Enhance Active Section or Revise Full Document with AI')}
         >
           ✨ {t('editor.enhanceThisDoc', 'Enhance This Document')}
@@ -1188,6 +1344,108 @@
     font-weight: 600;
   }
 
+  .sync-scroll-btn {
+    width: 26px;
+    height: 26px;
+    border-radius: 5px;
+    border: 1px solid var(--border-color);
+    background: var(--btn-bg);
+    color: var(--text-secondary);
+    font-size: 12px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .sync-scroll-btn.active {
+    border-color: var(--accent-color);
+    color: var(--accent-color);
+    background: var(--accent-subtle);
+  }
+
+  .find-count-pill {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--accent-color);
+    background: var(--accent-subtle);
+    padding: 2px 7px;
+    border-radius: 99px;
+  }
+
+  :global(.code-stdin-btn),
+  :global(.code-stop-btn),
+  :global(.console-copy-out-btn),
+  :global(.console-ai-fix-btn) {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 4px;
+    font-size: 10.5px;
+    font-weight: 600;
+    cursor: pointer;
+    border: 1px solid var(--border-color);
+    background: var(--btn-bg);
+    color: var(--text-secondary);
+    transition: all 0.14s ease;
+  }
+
+  :global(.code-stdin-btn.active),
+  :global(.code-stdin-btn:hover),
+  :global(.console-copy-out-btn:hover) {
+    color: var(--text-primary);
+    border-color: var(--accent-color);
+  }
+
+  :global(.code-stop-btn) {
+    background: rgba(239, 68, 68, 0.16);
+    border-color: rgba(239, 68, 68, 0.45);
+    color: #f87171;
+  }
+
+  :global(.code-stop-btn:hover) {
+    background: #ef4444;
+    color: #ffffff;
+  }
+
+  :global(.console-ai-fix-btn) {
+    background: rgba(99, 102, 241, 0.16);
+    border-color: rgba(99, 102, 241, 0.45);
+    color: #818cf8;
+  }
+
+  :global(.console-ai-fix-btn:hover) {
+    background: var(--accent-color);
+    color: #ffffff;
+  }
+
+  :global(.code-stdin-drawer) {
+    margin: -6px -16px 10px -16px;
+    padding: 6px 12px;
+    background: var(--toolbar-bg);
+    border-bottom: 1px solid var(--border-color);
+  }
+
+  :global(.code-stdin-input) {
+    width: 100%;
+    background: var(--input-bg);
+    border: 1px solid var(--border-color);
+    border-radius: 5px;
+    color: var(--text-primary);
+    font-family: 'JetBrains Mono', Consolas, monospace;
+    font-size: 11.5px;
+    padding: 5px 8px;
+    resize: vertical;
+    outline: none;
+  }
+
+  :global(.console-header-right) {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
   .workspace-panels {
     flex: 1;
     display: flex;
@@ -1333,7 +1591,7 @@
     align-items: center;
     justify-content: space-between;
     padding: 6px 12px;
-    background: rgba(15, 23, 42, 0.75);
+    background: var(--toolbar-bg);
     border-bottom: 1px solid var(--border-color);
     border-top-left-radius: 8px;
     border-top-right-radius: 8px;

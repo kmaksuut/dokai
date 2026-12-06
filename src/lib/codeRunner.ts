@@ -4,11 +4,29 @@ export interface CodeRunOutput {
   stderr: string;
   exitCode?: number;
   executionTimeMs?: number;
-  source: 'local-native' | 'rust-playground' | 'javascript-sandbox';
+  timedOut?: boolean;
+  truncated?: boolean;
+  runtimeUsed?: string;
+  source: 'local-native' | 'rust-playground' | 'worker-sandbox';
   missingToolchain?: boolean;
   toolchainName?: string;
   installCommand?: string;
   wingetId?: string;
+}
+
+export interface CodeRunOptions {
+  stdin?: string;
+  timeoutSecs?: number;
+  runId?: string;
+}
+
+export interface ToolchainStatus {
+  id: string;
+  name: string;
+  installed: boolean;
+  version?: string | null;
+  binary?: string | null;
+  winget_id?: string | null;
 }
 
 const NON_EXECUTABLE_LANGS = new Set([
@@ -16,6 +34,7 @@ const NON_EXECUTABLE_LANGS = new Set([
   'plaintext',
   'txt',
   'json',
+  'jsonc',
   'yaml',
   'yml',
   'toml',
@@ -23,13 +42,20 @@ const NON_EXECUTABLE_LANGS = new Set([
   'xml',
   'html',
   'css',
+  'scss',
   'markdown',
   'md',
   'sql',
   'dockerfile',
   'env',
-  'conf'
+  'conf',
+  'http',
+  'diff',
+  'output',
+  'console'
 ]);
+
+const activeWorkers = new Map<string, Worker>();
 
 export function isLanguageRunnable(lang: string): boolean {
   const clean = (lang || 'text').trim().toLowerCase();
@@ -38,17 +64,17 @@ export function isLanguageRunnable(lang: string): boolean {
 
 const TOOLCHAIN_GUIDES: Record<string, { name: string; cmd: string; wingetId: string }> = {
   cpp: {
-    name: 'C++ Compiler (GCC g++ / MinGW-w64)',
+    name: 'C++ Compiler (GCC g++ / MinGW-w64 or Clang)',
     cmd: 'winget install -e --id BrechtSanders.WinLibs.POSIX.UCRT',
     wingetId: 'BrechtSanders.WinLibs.POSIX.UCRT'
   },
   'c++': {
-    name: 'C++ Compiler (GCC g++ / MinGW-w64)',
+    name: 'C++ Compiler (GCC g++ / MinGW-w64 or Clang)',
     cmd: 'winget install -e --id BrechtSanders.WinLibs.POSIX.UCRT',
     wingetId: 'BrechtSanders.WinLibs.POSIX.UCRT'
   },
   c: {
-    name: 'C Compiler (GCC / MinGW-w64)',
+    name: 'C Compiler (GCC / MinGW-w64 or Clang)',
     cmd: 'winget install -e --id BrechtSanders.WinLibs.POSIX.UCRT',
     wingetId: 'BrechtSanders.WinLibs.POSIX.UCRT'
   },
@@ -96,12 +122,29 @@ const TOOLCHAIN_GUIDES: Record<string, { name: string; cmd: string; wingetId: st
     name: 'Git Bash / Bash Shell',
     cmd: 'winget install -e --id Git.Git',
     wingetId: 'Git.Git'
+  },
+  ruby: {
+    name: 'Ruby 3 Interpreter',
+    cmd: 'winget install -e --id RubyInstallerTeam.Ruby.3.3',
+    wingetId: 'RubyInstallerTeam.Ruby.3.3'
+  },
+  php: {
+    name: 'PHP CLI Runtime',
+    cmd: 'winget install -e --id PHP.PHP',
+    wingetId: 'PHP.PHP'
+  },
+  lua: {
+    name: 'Lua Interpreter',
+    cmd: 'winget install -e --id DEVCOM.Lua',
+    wingetId: 'DEVCOM.Lua'
+  },
+  zig: {
+    name: 'Zig Toolchain',
+    cmd: 'winget install -e --id zig.zig',
+    wingetId: 'zig.zig'
   }
 };
 
-/**
- * Triggers native winget installation in an interactive terminal window when running in Tauri.
- */
 export async function triggerToolchainInstall(wingetId: string): Promise<boolean> {
   if (!wingetId) return false;
   try {
@@ -114,23 +157,64 @@ export async function triggerToolchainInstall(wingetId: string): Promise<boolean
   }
 }
 
+export async function detectLocalToolchains(): Promise<ToolchainStatus[]> {
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<ToolchainStatus[]>('detect_toolchains');
+  } catch {
+    return [];
+  }
+}
+
+export async function cancelCodeExecution(runId: string): Promise<boolean> {
+  if (!runId) return false;
+  const worker = activeWorkers.get(runId);
+  if (worker) {
+    worker.terminate();
+    activeWorkers.delete(runId);
+    return true;
+  }
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<boolean>('cancel_code_execution', { runId });
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Executes source code safely via either local Tauri native compiler or remote/in-app sandbox.
+ * Executes source code safely via either hardened Tauri native runtime (with timeout, output cap,
+ * RAII temp dir & process kill) or an isolated Web Worker sandbox / Rust Playground fallback.
  */
-export async function executeCode(code: string, language: string = 'rust'): Promise<CodeRunOutput> {
+export async function executeCode(
+  code: string,
+  language: string = 'rust',
+  options: CodeRunOptions = {}
+): Promise<CodeRunOutput> {
   const lang = (language || 'rust').trim().toLowerCase();
   const startTime = Date.now();
+  const timeoutSecs = options.timeoutSecs ?? 15;
+  const runId = options.runId || `run-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
   // 1. Try Local Tauri Native IPC execution
   try {
     const { invoke } = await import('@tauri-apps/api/core');
-    const result: any = await invoke('execute_code', { code, language: lang });
+    const result: any = await invoke('execute_code', {
+      code,
+      language: lang,
+      stdin: options.stdin ?? null,
+      timeoutSecs,
+      runId
+    });
     return {
-      success: result.success,
+      success: Boolean(result.success),
       stdout: result.stdout || '',
       stderr: result.stderr || '',
       exitCode: result.exit_code,
       executionTimeMs: result.execution_time_ms,
+      timedOut: Boolean(result.timed_out),
+      truncated: Boolean(result.truncated),
+      runtimeUsed: result.runtime_used || undefined,
       source: 'local-native',
       missingToolchain: Boolean(result.missing_toolchain),
       toolchainName: result.toolchain_name || undefined,
@@ -138,23 +222,38 @@ export async function executeCode(code: string, language: string = 'rust'): Prom
       wingetId: result.winget_id || undefined
     };
   } catch (tauriError: any) {
-    console.info('Local native runner skipped, trying built-in sandbox fallback:', tauriError);
+    console.info('Local native runner skipped, trying sandbox fallback:', tauriError);
   }
 
-  // 2. Built-in Sandbox Fallbacks (Rust & JavaScript/TypeScript always work out-of-the-box)
+  // 2. Isolated Fallbacks (Rust Playground & Sandboxed Web Worker for JS/TS)
   if (lang === 'rust' || lang === 'rs') {
     return await executeRustViaPlayground(code, startTime);
-  } else if (lang === 'javascript' || lang === 'js' || lang === 'ts' || lang === 'typescript' || lang === 'node') {
-    return executeJsSandbox(code, startTime);
+  }
+  if (
+    lang === 'javascript' ||
+    lang === 'js' ||
+    lang === 'mjs' ||
+    lang === 'cjs' ||
+    lang === 'node' ||
+    lang === 'ts' ||
+    lang === 'typescript'
+  ) {
+    return await executeJsInIsolatedWorker(
+      code,
+      lang === 'ts' || lang === 'typescript',
+      startTime,
+      timeoutSecs * 1000,
+      runId
+    );
   }
 
-  // 3. Guided Toolchain Installation Prompt for other languages when not available
+  // 3. Guided Toolchain Installation Prompt for other languages
   const guide = TOOLCHAIN_GUIDES[lang];
   if (guide) {
     return {
       success: false,
       stdout: '',
-      stderr: `⚠️ The compiler/runtime environment for '${lang.toUpperCase()}' (${guide.name}) was not found on your system.\n\nTo install it, execute the following command in your terminal or click 'Install via Winget':\n  ${guide.cmd}`,
+      stderr: `The compiler/runtime environment for '${lang.toUpperCase()}' (${guide.name}) was not found on your system.\n\nInstall via terminal or click 'Install via Winget':\n  ${guide.cmd}`,
       exitCode: 127,
       executionTimeMs: Date.now() - startTime,
       source: 'local-native',
@@ -168,7 +267,7 @@ export async function executeCode(code: string, language: string = 'rust'): Prom
   return {
     success: false,
     stdout: '',
-    stderr: `⚠️ To run '${language.toUpperCase()}' code, the corresponding compiler or runtime environment must be installed on your system.`,
+    stderr: `To run '${language.toUpperCase()}' code, install the corresponding compiler or runtime on your system.`,
     exitCode: 127,
     executionTimeMs: Date.now() - startTime,
     source: 'local-native',
@@ -185,6 +284,8 @@ async function executeRustViaPlayground(code: string, startTime: number): Promis
   }
 
   try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20000);
     const response = await fetch('https://play.rust-lang.org/execute', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -196,8 +297,10 @@ async function executeRustViaPlayground(code: string, startTime: number): Promis
         tests: false,
         code: finalCode,
         backtrace: false
-      })
+      }),
+      signal: controller.signal
     });
+    clearTimeout(timer);
 
     if (!response.ok) {
       throw new Error(`Rust Playground HTTP error ${response.status}`);
@@ -205,18 +308,19 @@ async function executeRustViaPlayground(code: string, startTime: number): Promis
 
     const data = await response.json();
     return {
-      success: data.success,
+      success: Boolean(data.success),
       stdout: data.stdout || '',
       stderr: data.stderr || '',
       exitCode: data.success ? 0 : 1,
       executionTimeMs: Date.now() - startTime,
+      runtimeUsed: 'Rust Playground (2021)',
       source: 'rust-playground'
     };
   } catch (err: any) {
     return {
       success: false,
       stdout: '',
-      stderr: `Execution Error: ${err.message || 'Failed to reach Rust compiler environment.'}`,
+      stderr: `Execution Error: ${err?.message || 'Failed to reach Rust compiler environment.'}`,
       exitCode: 1,
       executionTimeMs: Date.now() - startTime,
       source: 'rust-playground'
@@ -224,56 +328,210 @@ async function executeRustViaPlayground(code: string, startTime: number): Promis
   }
 }
 
-function executeJsSandbox(code: string, startTime: number): CodeRunOutput {
-  const logs: string[] = [];
-  const errors: string[] = [];
+/**
+ * Lightweight TypeScript annotation stripper for browser-only fallback when Bun/Node22 isn't installed.
+ */
+function stripSimpleTypeScriptTypes(src: string): string {
+  return src
+    .replace(/^\s*export\s+(?=(?:async\s+)?(?:function|const|let|var|class)\b)/gm, '')
+    .replace(/^\s*(?:export\s+)?interface\s+\w+(?:<[^>]*>)?\s*\{[\s\S]*?\}\s*$/gm, '')
+    .replace(/^\s*(?:export\s+)?type\s+\w+(?:<[^>]*>)?\s*=\s*[^;]+;\s*$/gm, '')
+    .replace(/(\b(?:const|let|var)\s+\w+)\s*:\s*[^=;\n]+(?=\s*=)/g, '$1')
+    .replace(/\(([^()]*)\)\s*:\s*[\w<>[\]|&\s.,?]+(?=\s*\{)/g, (_m, params) => {
+      const cleaned = String(params)
+        .split(',')
+        .map((p: string) => p.replace(/(\w+)\??\s*:\s*[^=,]+/g, '$1'))
+        .join(',');
+      return `(${cleaned})`;
+    });
+}
 
-  const originalLog = console.log;
-  const originalError = console.error;
-  const originalWarn = console.warn;
-
-  try {
-    const formatArg = (a: any) => {
-      if (typeof a === 'object' && a !== null) {
-        try {
-          return JSON.stringify(a, null, 2);
-        } catch {
-          return String(a);
-        }
-      }
-      return String(a);
-    };
-
-    console.log = (...args: any[]) => logs.push(args.map(formatArg).join(' '));
-    console.warn = (...args: any[]) => logs.push('[WARN] ' + args.map(formatArg).join(' '));
-    console.error = (...args: any[]) => errors.push(args.map(formatArg).join(' '));
-
-    const runner = new Function(code);
-    const returnVal = runner();
-    if (returnVal !== undefined && logs.length === 0) {
-      logs.push(formatArg(returnVal));
+/**
+ * Executes JavaScript/TypeScript inside an isolated Blob Web Worker with:
+ * - Zero access to DOM, `window`, `localStorage`, `document`, or `__TAURI_INTERNALS__`
+ * - Shadowed network/import primitives (`fetch`, `importScripts`, `XMLHttpRequest`, `WebSocket`)
+ * - Full async/await & pending `setTimeout` capture
+ * - Hard timeout termination (`worker.terminate()`) to stop infinite loops cleanly!
+ */
+function executeJsInIsolatedWorker(
+  rawCode: string,
+  isTypeScript: boolean,
+  startTime: number,
+  timeoutMs: number,
+  runId: string
+): Promise<CodeRunOutput> {
+  return new Promise((resolve) => {
+    if (typeof Worker === 'undefined' || typeof Blob === 'undefined') {
+      resolve({
+        success: false,
+        stdout: '',
+        stderr: 'Web Worker sandbox is unavailable in this environment.',
+        exitCode: 1,
+        executionTimeMs: Date.now() - startTime,
+        source: 'worker-sandbox'
+      });
+      return;
     }
 
-    return {
-      success: errors.length === 0,
-      stdout: logs.join('\n'),
-      stderr: errors.join('\n'),
-      exitCode: errors.length === 0 ? 0 : 1,
-      executionTimeMs: Date.now() - startTime,
-      source: 'javascript-sandbox'
+    const code = isTypeScript ? stripSimpleTypeScriptTypes(rawCode) : rawCode;
+    const workerSource = `
+      "use strict";
+      const __logs = [];
+      const __errs = [];
+      let __pendingTimers = 0;
+      let __mainDone = false;
+      let __finished = false;
+      const MAX_LINES = 2000;
+
+      function __fmt(v) {
+        if (typeof v === 'bigint') return v.toString() + 'n';
+        if (typeof v === 'symbol') return v.toString();
+        if (v instanceof Error) return v.stack || v.message;
+        if (typeof v === 'object' && v !== null) {
+          try { return JSON.stringify(v, (_, x) => typeof x === 'bigint' ? x.toString() + 'n' : x, 2); }
+          catch { return String(v); }
+        }
+        return String(v);
+      }
+
+      const __console = {
+        log: (...a) => { if (__logs.length < MAX_LINES) __logs.push(a.map(__fmt).join(' ')); },
+        info: (...a) => { if (__logs.length < MAX_LINES) __logs.push(a.map(__fmt).join(' ')); },
+        warn: (...a) => { if (__logs.length < MAX_LINES) __logs.push('[WARN] ' + a.map(__fmt).join(' ')); },
+        error: (...a) => { if (__errs.length < MAX_LINES) __errs.push(a.map(__fmt).join(' ')); },
+        table: (d) => { if (__logs.length < MAX_LINES) __logs.push(__fmt(d)); }
+      };
+
+      const __origSetTimeout = self.setTimeout.bind(self);
+      const __trackedSetTimeout = (fn, ms = 0, ...args) => {
+        __pendingTimers++;
+        return __origSetTimeout(() => {
+          try {
+            if (typeof fn === 'function') fn(...args);
+          } catch (e) {
+            __errs.push(__fmt(e));
+          } finally {
+            __pendingTimers--;
+            __maybeFinish();
+          }
+        }, Math.min(Number(ms) || 0, 5000));
+      };
+
+      function __finish() {
+        if (__finished) return;
+        __finished = true;
+        self.postMessage({
+          success: __errs.length === 0,
+          stdout: __logs.join('\\n'),
+          stderr: __errs.join('\\n')
+        });
+      }
+
+      function __maybeFinish() {
+        if (__mainDone && __pendingTimers <= 0) {
+          __origSetTimeout(() => {
+            if (__pendingTimers <= 0) __finish();
+          }, 30);
+        }
+      }
+
+      self.addEventListener('unhandledrejection', (ev) => {
+        __errs.push('UnhandledPromiseRejection: ' + __fmt(ev.reason));
+      });
+
+      self.onmessage = async (ev) => {
+        const userCode = ev.data && ev.data.code ? String(ev.data.code) : '';
+        try {
+          const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+          const fn = new AsyncFunction(
+            'console', 'setTimeout', 'fetch', 'importScripts', 'XMLHttpRequest', 'WebSocket', 'indexedDB', 'caches',
+            userCode
+          );
+          const result = await fn(
+            __console,
+            __trackedSetTimeout,
+            () => { throw new Error('Network fetch() is disabled inside DokAI offline JS sandbox.'); },
+            () => { throw new Error('importScripts() is disabled inside DokAI sandbox.'); },
+            undefined,
+            undefined,
+            undefined,
+            undefined
+          );
+          if (result !== undefined && __logs.length === 0) {
+            __logs.push(__fmt(result));
+          }
+        } catch (err) {
+          __errs.push(__fmt(err));
+        } finally {
+          __mainDone = true;
+          __maybeFinish();
+        }
+      };
+    `;
+
+    const blob = new Blob([workerSource], { type: 'application/javascript' });
+    const blobUrl = URL.createObjectURL(blob);
+    const worker = new Worker(blobUrl);
+    activeWorkers.set(runId, worker);
+
+    let settled = false;
+    const cleanup = () => {
+      activeWorkers.delete(runId);
+      URL.revokeObjectURL(blobUrl);
     };
-  } catch (e: any) {
-    return {
-      success: false,
-      stdout: logs.join('\n'),
-      stderr: e.message || String(e),
-      exitCode: 1,
-      executionTimeMs: Date.now() - startTime,
-      source: 'javascript-sandbox'
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      worker.terminate();
+      cleanup();
+      resolve({
+        success: false,
+        stdout: '',
+        stderr: `[DokAI Isolated Sandbox] Execution timed out after ${Math.round(timeoutMs / 1000)}s and worker was terminated.`,
+        exitCode: 124,
+        executionTimeMs: Date.now() - startTime,
+        timedOut: true,
+        runtimeUsed: isTypeScript ? 'Isolated Worker (TS)' : 'Isolated Worker (JS)',
+        source: 'worker-sandbox'
+      });
+    }, Math.min(timeoutMs, 30000));
+
+    worker.onmessage = (e) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      worker.terminate();
+      cleanup();
+      const d = e.data || {};
+      resolve({
+        success: Boolean(d.success),
+        stdout: String(d.stdout || ''),
+        stderr: String(d.stderr || ''),
+        exitCode: d.success ? 0 : 1,
+        executionTimeMs: Date.now() - startTime,
+        runtimeUsed: isTypeScript ? 'Isolated Worker (TS)' : 'Isolated Worker (JS)',
+        source: 'worker-sandbox'
+      });
     };
-  } finally {
-    console.log = originalLog;
-    console.error = originalError;
-    console.warn = originalWarn;
-  }
+
+    worker.onerror = (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      worker.terminate();
+      cleanup();
+      resolve({
+        success: false,
+        stdout: '',
+        stderr: err.message || 'Worker sandbox error',
+        exitCode: 1,
+        executionTimeMs: Date.now() - startTime,
+        runtimeUsed: isTypeScript ? 'Isolated Worker (TS)' : 'Isolated Worker (JS)',
+        source: 'worker-sandbox'
+      });
+    };
+
+    worker.postMessage({ code });
+  });
 }

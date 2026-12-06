@@ -20,6 +20,11 @@ import xml from 'highlight.js/lib/languages/xml';
 import css from 'highlight.js/lib/languages/css';
 import markdown from 'highlight.js/lib/languages/markdown';
 import dockerfile from 'highlight.js/lib/languages/dockerfile';
+import ruby from 'highlight.js/lib/languages/ruby';
+import php from 'highlight.js/lib/languages/php';
+import lua from 'highlight.js/lib/languages/lua';
+import diff from 'highlight.js/lib/languages/diff';
+import http from 'highlight.js/lib/languages/http';
 import plaintext from 'highlight.js/lib/languages/plaintext';
 
 let initialized = false;
@@ -79,6 +84,13 @@ export function ensureHighlighterInitialized() {
 
   hljs.registerLanguage('dockerfile', dockerfile);
   hljs.registerAliases(['docker'], { languageName: 'dockerfile' });
+
+  hljs.registerLanguage('ruby', ruby);
+  hljs.registerAliases(['rb'], { languageName: 'ruby' });
+  hljs.registerLanguage('php', php);
+  hljs.registerLanguage('lua', lua);
+  hljs.registerLanguage('diff', diff);
+  hljs.registerLanguage('http', http);
 
   hljs.registerLanguage('plaintext', plaintext);
   hljs.registerAliases(['text', 'txt', 'output', 'console'], { languageName: 'plaintext' });

@@ -6,6 +6,7 @@
     onNewDoc?: () => void;
     onOpenSearch?: () => void;
     onOpenAiModal?: () => void;
+    onOpenAntigravityHub?: () => void;
     onOpenSettings?: () => void;
     onEnhance?: () => void;
   }
@@ -14,6 +15,7 @@
     onNewDoc,
     onOpenSearch,
     onOpenAiModal,
+    onOpenAntigravityHub,
     onOpenSettings,
     onEnhance
   }: Props = $props();
@@ -226,6 +228,13 @@
         <span class="item-icon">✨</span>
         <span class="item-label">{t('contextMenu.aiGenerator', 'AI Documentation Generator')}</span>
       </button>
+
+      {#if onOpenAntigravityHub}
+        <button type="button" class="menu-item highlight" onclick={() => handleAction(onOpenAntigravityHub)}>
+          <span class="item-icon">🛸</span>
+          <span class="item-label">{t('contextMenu.antigravityHub', 'Antigravity MCP Hub')}</span>
+        </button>
+      {/if}
 
       <div class="menu-divider"></div>
 

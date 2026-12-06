@@ -1,0 +1,22 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-10-17/server.schema.json",
+  "name": "io.github.kmaksuut/dokai-mcp",
+  "description": "DokAI live documentation workspace, Living Mind Map, Code Runner, and Creator/Enhancer/Auditor bridge for Antigravity and MCP clients.",
+  "version": "0.2.0",
+  "repository": {
+    "url": "https://github.com/kmaksuut/dokai",
+    "source": "github"
+  },
+  "transports": [
+    {
+      "type": "streamable-http",
+      "url": "http://127.0.0.1:17420/mcp",
+      "authentication": "bearer-token"
+    },
+    {
+      "type": "stdio",
+      "command": "node",
+      "args": ["mcp-server/index.mjs"]
+    }
+  ]
+}

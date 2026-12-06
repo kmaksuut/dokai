@@ -33,14 +33,17 @@ export const initialDocs: Documentation[] = [
 | :--- | :--- | :--- |
 | **Document Tabs** | Chrome-style draggable tabs with smooth reordering | Click or drag tabs |
 | **Docs Library (DocsBar)** | Fast collapsible document drawer with instant search | Top-left Docs toggle or \`Ctrl+B\` |
-| **Section Manager (Sidebar)** | Reorganize, add, rename, and drag sections | Left panel toggle |
-| **Live Markdown Preview** | GitHub Flavored Markdown, KaTeX math, GFM alerts | Split Editor / Preview |
-| **Interactive Code Runner** | Execute Rust, JavaScript, PowerShell, and CMD live | Click **Run Code** button |
-| **AI Documentation Generator** | Generate structured docs from prompts | TitleBar ✨ button |
-| **AI Section Enhancer** | Enhance single sections or entire documents | Footer ✨ **Enhance This Docs** |
-| **AI Accuracy Auditor** | Scan docs for technical flaws, security holes & bugs | TitleBar 🔍 **AI Audit** |
-| **Global Typography** | Set any system or uploaded font across the whole UI | Settings (⚙️) → Typography |
-| **Command Palette** | Instant full-text fuzzy search across all sections | \`Ctrl+K\` or TitleBar Search |
+| **Section Manager (Sidebar)** | Drag-and-drop reorder, duplicate, collapsible TOC & live stats | \`Ctrl+B\` |
+| **Living Mind Map** | Per-article auto-growing Mind Map with timestamped change history | \`Ctrl+Shift+M\` or **Mind Map** view |
+| **Antigravity MCP Live Bridge** | Two-way real-time MCP server for AI Creator, Enhancer & Auditor | TitleBar **Antigravity** pill |
+| **Live Markdown Preview** | DOMPurify-sanitized GitHub Flavored Markdown & callout alerts | \`Ctrl+E\` (Edit / Split / Preview) |
+| **Hardened Code Runner** | Timeout-guarded native runtimes + isolated Web Worker JS/TS sandbox | Click **Run Code** on any snippet |
+| **AI Documentation Generator** | Generate structured docs via Antigravity MCP or Cloud AI | \`Ctrl+Shift+A\` or TitleBar ✨ |
+| **AI Section Enhancer** | Enhance single sections or full docs with Antigravity or Cloud AI | Footer ✨ **Enhance This Document** |
+| **AI Accuracy Auditor** | Scan docs for technical flaws, security issues & Markdown lints | Footer 🔍 **AI Audit** |
+| **GitHub Auto-Updater** | Signed Tauri v2 updater checks GitHub Releases automatically | Settings → Updates |
+| **Global Typography** | Set any system or uploaded font across the whole UI | \`Ctrl+Shift+S\` → Typography |
+| **Command Palette** | Instant full-text fuzzy search across all sections & actions | \`Ctrl+K\` or TitleBar Search |
 
 ---
 
@@ -624,7 +627,7 @@ class BaseRepository {
 
   // Private helper method
   #maskSecret() {
-    return this.#connectionString.replace(/://.*@/, '://***@');
+    return this.#connectionString.replace(/:\\/\\/[^@]*@/, '://***@');
   }
 
   connect() {

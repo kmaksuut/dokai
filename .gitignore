@@ -6,7 +6,7 @@ bun.lockb
 /build/
 /.svelte-kit/
 /package/
-dist/
+/dist/
 vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
 
@@ -22,9 +22,19 @@ src-tauri/gen/schemas/
 *.local
 *.pem
 *.key
+*.key.pem
+*.pfx
+*.p12
 *.cert
 *.secrets
 secrets/
+certs/
+.tci/
+installer/.payload_staging/
+installer/src-tauri/payload/
+installer/dist/
+installer/node_modules/
+installer/src-tauri/target/
 
 # IDE & Editor files
 .vscode/*

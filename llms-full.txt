@@ -1,0 +1,111 @@
+# DokAI — Complete Technical Reference (`llms-full.txt`)
+
+- **Version**: `0.2.0`
+- **Repository**: `https://github.com/kmaksuut/dokai`
+- **Identifier**: `com.kmaksuut.dokai`
+- **Stack**: Tauri v2 (Rust) + SvelteKit 5 (Runes, TypeScript) + Vite 8 + Bun + `@tauri-custom-installer/cli`
+- **License**: MIT
+
+---
+
+## 1. Architecture Overview
+
+DokAI runs as a native desktop application backed by a Rust Tauri core and a statically compiled SvelteKit 5 UI (`@sveltejs/adapter-static`). It requires zero external CDNs and operates 100% offline except when the user invokes a cloud LLM API or checks GitHub Releases for updates.
+
+### Core Subsystems
+1. **Frontend Workspace (`src/routes/+page.svelte`)**:
+   - Multi-tab document studio with drag-and-drop tab & section reordering, pin/filter/sort DocsBar, fence-aware collapsible Sidebar TOC, undo/redo history, bilingual UI (`en` + `tr` + custom locale JSON), OLED Dark/Light/Custom Theme Randomizer, and local/custom font loader.
+2. **Sanitized Markdown Editor & Preview (`src/lib/components/EditorPreview.svelte`, `src/lib/security/sanitize.ts`)**:
+   - Renders GFM Markdown via `marked` + local `highlight.js`, then sanitizes EVERY render and HTML export via `DOMPurify` (`sanitizeRenderedHtml`).
+   - Validates all clickable URLs with `isSafeExternalUrl` (`https:`, `http:`, `mailto:` only).
+3. **Per-Article Living Mind Map (`src/lib/mindmap/mindmapEngine.ts`, `src/lib/components/MindMapView.svelte`)**:
+   - Generates a positioned interactive SVG graph (`radial` or `tree`) from each article's sections, headings (`H2–H4`), code blocks, GitHub callouts, and user/AI concept notes (`mindMapNotes`).
+   - Tracks every mutation in `doc.changeHistory` (`DocChangeEvent[]`, up to 120 entries per doc) with ISO-8601 timestamps, exact clock formatting (`HH:MM:SS`), relative times, actor badges (`user | ai | antigravity | system`), `wordDelta`, `addedHeadings`, `addedCodeBlocks`, and `diffPreview`.
+   - Exports AI-ready structured JSON (`dokai.mindmap.v1`) and consolidated AI Markdown bundles (`exportDocumentAiBundleMarkdown`).
+4. **Native Antigravity MCP & Live Bridge (`src-tauri/src/bridge.rs`, `src-tauri/src/antigravity.rs`, `src/lib/antigravity/antigravityBridge.svelte.ts`, `mcp-server/index.mjs`)**:
+   - On desktop launch, DokAI starts an embedded loopback-only HTTP + Streamable HTTP MCP JSON-RPC 2.0 server on `127.0.0.1:17420` (falling back to an ephemeral loopback port if occupied).
+   - Writes connection metadata (`mcp_url`, `port`, `token`, `workspace_file`) atomically to `%APPDATA%\com.kmaksuut.dokai\bridge.json`.
+   - Emits Tauri events (`dokai://mcp-mutation`, `dokai://task-completed`, `dokai://bridge-activity`) so MCP tool calls update the live Svelte 5 UI immediately.
+   - Standalone zero-dependency Stdio MCP wrapper (`mcp-server/index.mjs`) auto-proxies to `bridge.json` when DokAI is open, and falls back to atomic `workspace.json` persistence when DokAI is closed.
+5. **Hardened Multi-Language Code Runner (`src-tauri/src/runner.rs`, `src/lib/codeRunner.ts`)**:
+   - Supports JS, TS, Python, Rust (`--edition 2021`), Go, C, C++, Java (public class detection), C#/.NET, PowerShell (UTF-8), Bash, CMD, Ruby, PHP, Lua, Zig.
+   - Enforces `128 KB` code limit, `64 KB` stdin limit, `512 KB` stdout/stderr cap, `2–60s` timeout, RAII temp directory cleanup (`TempRunDir`), `CREATE_NO_WINDOW`, and process-tree kill via `cancel_code_execution`.
+   - Frontend fallback executes JS/TS strictly inside an isolated `Blob` Web Worker (never `eval` or `new Function` on the main thread).
+6. **DPAPI Encrypted Secret Vault (`src-tauri/src/vault.rs`, `src/lib/storage.ts`)**:
+   - Encrypts provider API keys (Gemini, Claude, OpenAI, OpenRouter, optional Antigravity CSRF token) at rest using Windows DPAPI (`CryptProtectData`/`CryptUnprotectData`), auto-migrating legacy plaintext keys out of `localStorage`.
+   - Gemini API calls transmit keys exclusively via `x-goog-api-key` headers.
+7. **Auto-Updater & Dual Windows Distribution (`src/lib/updater.svelte.ts`, `tci.config.json`, `installer/`, `scripts/build-release.mjs`)**:
+   - Uses `tauri-plugin-updater` + `tauri-plugin-process` against `https://github.com/kmaksuut/dokai/releases/latest/download/latest.json` with GitHub Releases API fallback for portable builds.
+   - Produces BOTH `dist/DokAI-Setup-0.2.0-x64.exe` (Zstd-compressed branded Svelte 5 installer via `tauri-custom-installer`) AND `dist/DokAI-0.2.0-x64-portable.exe` (standalone single-file `.exe`) plus `dist/SHA256SUMS.txt`.
+
+---
+
+## 2. Tauri IPC Commands (`src-tauri/src/lib.rs`)
+
+| Command | Module | Purpose |
+| --- | --- | --- |
+| `execute_code` | `runner.rs` | Async hardened code execution with `run_id`, `stdin`, `timeout_secs` |
+| `cancel_code_execution` | `runner.rs` | Kills active process tree by `run_id` |
+| `detect_toolchains` | `runner.rs` | Probes installed local compilers/interpreters and versions |
+| `install_toolchain` | `runner.rs` | Installs an allowlisted Winget package (`ALLOWED_WINGET_IDS`) |
+| `save_api_secrets` | `vault.rs` | Encrypts and atomically saves API keys via DPAPI |
+| `load_api_secrets` | `vault.rs` | Decrypts API keys from DPAPI vault |
+| `get_vault_info` | `vault.rs` | Returns vault file path and DPAPI protection status |
+| `get_bridge_info` | `bridge.rs` | Returns live MCP bridge URL, port, token, data dir |
+| `get_bridge_snapshot` | `bridge.rs` | Returns bridge info, pending tasks, activity log, last client ping |
+| `regenerate_bridge_token` | `bridge.rs` | Rotates the 192-bit CSPRNG bearer token |
+| `sync_workspace_to_bridge` | `bridge.rs` | Syncs current docs + active selection to bridge RAM & `workspace.json` |
+| `load_workspace_from_disk` | `bridge.rs` | Loads persisted documents from `workspace.json` |
+| `enqueue_antigravity_task` | `bridge.rs` | Queues a Creator/Enhancer/Auditor task for live MCP fulfillment |
+| `cancel_antigravity_task` | `bridge.rs` | Marks a queued MCP task cancelled |
+| `detect_antigravity_env` | `antigravity.rs` | Detects `agy` CLI, `ANTIGRAVITY_LS_ADDRESS`, and `~/.gemini/config/mcp_config.json` |
+| `register_antigravity_mcp` | `antigravity.rs` | Registers `dokai` MCP server in `mcp_config.json` (creates `.dokai.bak` backup first) |
+| `dispatch_antigravity_conversation` | `antigravity.rs` | Sends task prompt to loopback `product.v1.ConversationService/CreateConversation` |
+
+---
+
+## 3. MCP Tools & Resources (12 Tools, 3 Prompts, 3 Resources)
+
+Exposed identically by both embedded `POST http://127.0.0.1:<port>/mcp` and `node mcp-server/index.mjs`:
+
+1. `dokai_get_workspace_overview` — `{}`
+2. `dokai_list_documents` — `{}`
+3. `dokai_get_document` — `{ docId: string }`
+4. `dokai_search_docs` — `{ query: string }`
+5. `dokai_get_mind_map` — `{ docId: string }`
+6. `dokai_create_document` — `{ title, description?, category?, version?, author?, tags?, sections: [{ title, content }] }`
+7. `dokai_update_section` — `{ docId, sectionId?, title?, content, changeSummary? }`
+8. `dokai_enhance_document` — `{ docId, sections: [{ id?, title, content }], changeSummary? }`
+9. `dokai_submit_audit_report` — `{ docId, summary, healthScore, issues: [{ sectionId?, sectionTitle?, severity, title, explanation, suggestedFix, snippet? }] }`
+10. `dokai_list_pending_tasks` — `{}`
+11. `dokai_complete_task` — `{ taskId: string, result: object }`
+12. `dokai_execute_code` — `{ language, code, stdin?, timeoutSecs? }`
+
+**Resources**: `dokai://workspace`, `dokai://tasks/pending`, `dokai://mindmap/{docId}`
+**Prompts**: `dokai_process_pending_tasks`, `dokai_audit_document`, `dokai_enhance_document`
+
+---
+
+## 4. Security Invariants Checklist
+
+- Sanitize every HTML render/export with `sanitizeRenderedHtml()`.
+- Keep `src-tauri/tauri.conf.json` CSP strict (no `null`, no `'unsafe-eval'`).
+- Never run `new Function()` or `eval()` on the main thread; always use the isolated Blob Web Worker.
+- Keep `bridge.rs` bound exclusively to `127.0.0.1` with constant-time token auth & Origin checks.
+- Keep `install_toolchain` restricted strictly to `ALLOWED_WINGET_IDS`.
+- Keep API keys encrypted in DPAPI vault and never pass keys in URL query strings.
+- Never commit `certs/`, `*.key`, `*.pem`, `*.pfx`, or `TAURI_SIGNING_PRIVATE_KEY`.
+
+---
+
+## 5. Verification & Release Commands
+
+```powershell
+bun run check                                            # 0 TS/Svelte errors
+bun run build                                            # SvelteKit static build
+cargo test --manifest-path src-tauri/Cargo.toml          # Rust unit tests
+cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
+bun run mcp                                              # Stdio MCP server
+bun run build:portable                                   # Standalone portable .exe only
+bun run build:release                                    # Custom SFX installer + portable .exe + SHA256SUMS
+```

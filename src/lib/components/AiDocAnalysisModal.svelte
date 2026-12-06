@@ -15,18 +15,20 @@
   interface Props {
     isOpen: boolean;
     doc: Documentation | null;
+    externalReport?: DocAnalysisReport | null;
     apiKey?: string;
     provider?: AiProvider;
     selectedModel?: string;
     openrouterModel?: string;
     onClose: () => void;
     onSelectSection?: (secId: string) => void;
-    onSectionUpdated?: (updatedSection: DocSection, targetDocId?: string) => void;
+    onSectionUpdated?: (updatedSection: DocSection, targetDocId?: string, actor?: 'ai' | 'antigravity') => void;
   }
 
   let {
     isOpen,
     doc,
+    externalReport = null,
     apiKey = '',
     provider = 'gemini',
     selectedModel,
@@ -35,6 +37,9 @@
     onSelectSection,
     onSectionUpdated
   }: Props = $props();
+
+  let engineOverride = $state<AiProvider | null>(null);
+  let effectiveProvider = $derived<AiProvider>(engineOverride || provider);
 
   let activeAuditTaskId = $state<string | null>(null);
   let activeAuditTask = $derived(
@@ -86,15 +91,16 @@
     try {
       const directive = `Fix this audit issue in section "${targetSec.title}":\n- Issue (${issue.severity}): ${issue.title}\n- Problem: ${issue.explanation}\n- Suggested Fix: ${issue.suggestedFix}`;
       const updated = await enhanceSectionWithAi({
+        docId: targetDocId,
         docTitle: doc.title,
         section: targetSec,
         instruction: directive,
-        apiKey: (apiKey || '').trim() || undefined,
-        provider,
-        selectedModel,
+        apiKey: effectiveProvider === 'antigravity' ? undefined : (apiKey || '').trim() || undefined,
+        provider: effectiveProvider,
+        selectedModel: effectiveProvider === 'antigravity' ? undefined : selectedModel,
         openrouterModel
       });
-      onSectionUpdated(updated, targetDocId);
+      onSectionUpdated(updated, targetDocId, effectiveProvider === 'antigravity' ? 'antigravity' : 'ai');
       fixedIssueIds = { ...fixedIssueIds, [issue.id]: true };
       showToast({
         type: 'success',
@@ -113,6 +119,13 @@
       fixingIssueId = null;
     }
   }
+
+  $effect(() => {
+    if (externalReport && doc && externalReport.docId === doc.id) {
+      report = externalReport;
+      lastAuditedDocId = doc.id;
+    }
+  });
 
   // Trigger analysis automatically when modal opens if no report exists for this doc
   $effect(() => {
@@ -139,9 +152,9 @@
       const generatedReport = await analyzeDocumentWithAi(
         {
           doc: targetDoc,
-          apiKey: (apiKey || '').trim() || undefined,
-          provider,
-          selectedModel,
+          apiKey: effectiveProvider === 'antigravity' ? undefined : (apiKey || '').trim() || undefined,
+          provider: effectiveProvider,
+          selectedModel: effectiveProvider === 'antigravity' ? undefined : selectedModel,
           openrouterModel,
           onProgress: (step, pct) => {
             updateAiTaskProgress(step, pct, taskId);
@@ -264,11 +277,23 @@
       <!-- Modal Body -->
       <div class="modal-body">
         <div class="active-engine-badge">
-          <span class="engine-dot"></span>
+          <span class="engine-dot" class:agy={effectiveProvider === 'antigravity'}></span>
           <span class="engine-text">
-            Active Engine: <strong>{getProviderLabel(provider)} · {getModelLabel(provider, openrouterModel, selectedModel)}</strong>
+            Active Engine: <strong>{getProviderLabel(effectiveProvider)} · {getModelLabel(effectiveProvider, openrouterModel, effectiveProvider === 'antigravity' ? undefined : selectedModel)}</strong>
           </span>
-          {#if !apiKey}
+          <button
+            type="button"
+            class="engine-switch-btn"
+            disabled={isAnalyzing}
+            onclick={() => {
+              engineOverride = effectiveProvider === 'antigravity' ? (provider === 'antigravity' ? 'gemini' : provider) : 'antigravity';
+            }}
+          >
+            {effectiveProvider === 'antigravity' ? '☁️ Switch to Cloud AI' : '🛸 Audit with Antigravity'}
+          </button>
+          {#if effectiveProvider === 'antigravity'}
+            <span class="engine-tag agy">Live MCP Bridge</span>
+          {:else if !apiKey}
             <span class="engine-tag offline">Local Heuristic Engine</span>
           {:else}
             <span class="engine-tag live">Live Cloud AI</span>
@@ -473,13 +498,13 @@
   }
 
   .modal-card {
-    background: var(--bg-surface, #1e1e2e);
-    border: 1px solid var(--border-color, #2d2d3f);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-color);
     border-radius: 12px;
     width: 100%;
     max-width: 780px;
     max-height: 90vh;
-    overflow-y: auto;
+    overflow: hidden;
     box-shadow: 0 20px 48px rgba(0, 0, 0, 0.5);
     display: flex;
     flex-direction: column;
@@ -641,6 +666,27 @@
     display: flex;
     flex-direction: column;
     gap: 16px;
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+  }
+
+  .engine-switch-btn {
+    padding: 3px 8px;
+    border-radius: 5px;
+    border: 1px solid rgba(168, 85, 247, 0.4);
+    background: rgba(168, 85, 247, 0.12);
+    color: var(--text-primary);
+    font-size: 10.5px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .engine-tag.agy {
+    background: rgba(168, 85, 247, 0.18);
+    color: #c084fc;
+    border: 1px solid rgba(168, 85, 247, 0.35);
   }
 
   .summary-card {

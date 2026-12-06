@@ -46,13 +46,21 @@ export async function fetchProviderLiveModels(
   provider: AiProvider,
   apiKey: string
 ): Promise<ProviderLiveModel[]> {
+  if (provider === 'antigravity') {
+    return [
+      { id: 'pro', name: 'Antigravity Pro (High Reasoning)' },
+      { id: 'flash', name: 'Antigravity Flash (Fast)' },
+      { id: 'flash_lite', name: 'Antigravity Flash Lite' }
+    ];
+  }
+
   const cleanKey = (apiKey || '').trim();
-  if (!cleanKey) return [];
+  if (!cleanKey && provider !== 'openrouter') return [];
 
   if (provider === 'gemini') {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(cleanKey)}`
-    );
+    const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models', {
+      headers: { 'x-goog-api-key': cleanKey }
+    });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(err?.error?.message || `Google API HTTP ${res.status}`);
@@ -174,6 +182,8 @@ export async function fetchProviderLiveModels(
 
 export function getProviderLabel(provider: AiProvider): string {
   switch (provider) {
+    case 'antigravity':
+      return 'Antigravity MCP';
     case 'openrouter':
       return 'OpenRouter';
     case 'claude':
@@ -188,10 +198,12 @@ export function getProviderLabel(provider: AiProvider): string {
 export function getModelLabel(provider: AiProvider, openrouterModel?: string, selectedModel?: string): string {
   if (selectedModel?.trim()) return selectedModel.trim();
   switch (provider) {
+    case 'antigravity':
+      return 'Live MCP Agent';
     case 'openrouter':
       return openrouterModel || DEFAULT_OPENROUTER_MODEL;
     case 'claude':
-      return 'claude-3-7-sonnet-latest';
+      return 'claude-sonnet-4-20250514';
     case 'openai':
       return 'gpt-4o';
     default:
@@ -243,7 +255,7 @@ function looksLikeMissingModel(status: number, detail: string): boolean {
 }
 
 async function callGemini(req: LlmRequest, model: string): Promise<LlmResponse> {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(req.apiKey)}`;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
   const generationConfig: Record<string, unknown> = {
     temperature: req.temperature ?? 0.35,
     maxOutputTokens: req.maxTokens ?? 8192
@@ -252,7 +264,10 @@ async function callGemini(req: LlmRequest, model: string): Promise<LlmResponse> 
 
   const res = await fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': req.apiKey
+    },
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: req.system }] },
       contents: [{ role: 'user', parts: [{ text: req.user }] }],

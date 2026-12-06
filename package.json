@@ -1,7 +1,7 @@
 {
   "name": "dokai",
-  "version": "0.1.0",
-  "description": "",
+  "version": "0.2.0",
+  "description": "DokAI - Local-first technical documentation studio with Antigravity MCP live bridge, living Mind Maps, sandboxed code execution, and auto-updates.",
   "type": "module",
   "scripts": {
     "dev": "vite dev",
@@ -10,12 +10,22 @@
     "prepare": "svelte-kit sync || echo ''",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "mcp": "node mcp-server/index.mjs",
+    "build:portable": "node scripts/build-release.mjs --portable-only",
+    "build:release": "node scripts/build-release.mjs",
+    "installer:dev": "tauri-custom-installer dev",
+    "installer:build": "tauri-custom-installer build",
+    "installer:upgrade": "tauri-custom-installer upgrade",
+    "installer:clean": "tauri-custom-installer clean"
   },
   "license": "MIT",
   "dependencies": {
     "@tauri-apps/api": "^2.12.4",
     "@tauri-apps/plugin-opener": "^2.7.2",
+    "@tauri-apps/plugin-process": "^2.4.0",
+    "@tauri-apps/plugin-updater": "^2.14.1",
+    "dompurify": "^3.5.1",
     "highlight.js": "^11.12.0",
     "marked": "^18.1.2"
   },
@@ -23,10 +33,12 @@
     "@sveltejs/adapter-static": "^3.0.10",
     "@sveltejs/kit": "^2.70.3",
     "@sveltejs/vite-plugin-svelte": "^7.3.1",
+    "@tauri-apps/cli": "^2.12.4",
+    "@tauri-custom-installer/cli": "^0.3.3",
+    "@types/dompurify": "^3.0.5",
     "svelte": "^5.57.3",
     "svelte-check": "^4.7.7",
     "typescript": "~6.0.3",
-    "vite": "^8.3.5",
-    "@tauri-apps/cli": "^2.12.4"
+    "vite": "^8.3.5"
   }
 }
