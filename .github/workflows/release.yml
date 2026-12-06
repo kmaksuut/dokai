@@ -64,10 +64,14 @@ jobs:
 
       - name: Build Portable EXE & Custom Branded SFX Installer
         env:
-          TCI_SFX_SIGNING_KEY: ${{ secrets.TCI_SFX_SIGNING_KEY }}
+          TCI_SIGNING_PRIVATE_KEY: ${{ secrets.TCI_SIGNING_PRIVATE_KEY }}
         shell: pwsh
         run: |
-          node scripts/build-release.mjs --skip-app
+          if ($env:TCI_SIGNING_PRIVATE_KEY) {
+            node scripts/build-release.mjs --skip-app
+          } else {
+            node scripts/build-release.mjs --skip-app --allow-unpinned
+          }
 
       - name: Stage Signed Tauri Updater Artifacts (latest.json + .sig)
         shell: pwsh
@@ -115,6 +119,7 @@ jobs:
           Get-ChildItem dist | Format-Table Name, Length
 
       - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
