@@ -15,9 +15,9 @@
 
 ---
 
-<div>
+<div style="display:flex;align-item:center;flex-wrap:wrap;">
   <img src="assets/dokai.png" alt="dokai" />
-  <img src="static/dokai_mindmap.png" alt="mindmap" />
+  <img src="assets/dokai_mindmap.png" alt="mindmap" />
 </div>
 
 
