@@ -16,8 +16,8 @@
 ---
 
 <div style="display:flex;align-item:center;flex-wrap:wrap;gap:2px;">
-  <img style="width:200px;" src="assets/dokai.png" alt="dokai" />
-  <img style="width:200px;" src="assets/dokai_mindmap.png" alt="mindmap" />
+  <img src="assets/dokai.png" alt="dokai" />
+  <img src="assets/dokai_mindmap.png" alt="mindmap" />
 </div>
 
 
