@@ -15,11 +15,10 @@
 
 ---
 
-<div style="display:flex;align-item:center;flex-wrap:wrap;gap:2px;">
-  <img src="assets/dokai.png" alt="dokai" />
-  <img src="assets/dokai_mindmap.png" alt="mindmap" />
+<div style="display: flex; align-items: center; flex-wrap: nowrap; gap: 2px; width: 100%;">
+  <img src="assets/dokai.png" alt="dokai" style="flex: 1; min-width: 0; max-width: max-content; width: 100%; height: auto;" />
+  <img src="assets/dokai_mindmap.png" alt="mindmap" style="flex: 1; min-width: 0; max-width: max-content; width: 100%; height: auto;" />
 </div>
-
 
 ## What's Inside DokAI v0.2.0
 
