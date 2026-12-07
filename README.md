@@ -15,6 +15,12 @@
 
 ---
 
+<div>
+  <img src="assets/dokai.svg" alt="dokai" />
+  <img src="static/dokai_mindmap.svg" alt="mindmap" />
+</div>
+
+
 ## What's Inside DokAI v0.2.0
 
 | Capability | Description |
