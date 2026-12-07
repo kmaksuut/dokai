@@ -16,8 +16,8 @@
 ---
 
 <div>
-  <img src="assets/dokai.svg" alt="dokai" />
-  <img src="static/dokai_mindmap.svg" alt="mindmap" />
+  <img src="assets/dokai.png" alt="dokai" />
+  <img src="static/dokai_mindmap.png" alt="mindmap" />
 </div>
 
 
